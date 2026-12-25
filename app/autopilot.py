@@ -107,8 +107,9 @@ def _sheet_times() -> list[str]:
 
 
 @router.get(PREFIX + "queue")
-def queue(limit: int = 60, abroad: bool = False):
-    """Open jobs that fit, aren't applied to, and weren't already finished or set aside. Canada first, best match first."""
+def queue(limit: int = 60, abroad: bool = False, order: str = "best"):
+    """Open jobs that fit, aren't applied to, and weren't already finished or set aside. Canada first, best match first;
+    order=newest puts the latest posted first, so a long list never leaves out a fresh job."""
     today = datetime.now(timezone.utc).date().isoformat()
     with db.session_scope() as s:
         busy = select(Application.job_id).where(or_(Application.applied_at.is_not(None), Application.archived.is_(True),
@@ -118,8 +119,9 @@ def queue(limit: int = 60, abroad: bool = False):
                                  or_(Job.deadline.is_(None), Job.deadline >= today))
         if not abroad:
             stmt = stmt.where(Job.international.is_(False))
-        rows = s.execute(stmt.order_by(Job.international, (Job.eligibility == "ok").desc(), Job.relevance.desc().nulls_last(),
-                                       Job.first_seen_at.desc()).limit(max(1, min(limit, 200)))).scalars().all()
+        newest = [Job.posted_at.desc().nulls_last()] if order == "newest" else []
+        rows = s.execute(stmt.order_by(*newest, Job.international, (Job.eligibility == "ok").desc(), Job.relevance.desc().nulls_last(),
+                                       Job.first_seen_at.desc()).limit(max(1, min(limit, 500)))).scalars().all()
         return {"jobs": [_row(j) for j in rows]}
 
 

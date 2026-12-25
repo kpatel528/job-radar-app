@@ -76,6 +76,17 @@ def test_queue_order_and_what_is_left_out(ext):
     assert [j["id"] for j in ext.get("/api/ext/queue?abroad=true").json()["jobs"]] == [good, unclear, abroad]
 
 
+def test_newest_first_keeps_a_fresh_job_when_the_list_is_cut_short(ext):
+    now = datetime.now(timezone.utc)
+    old = _job("Old Intern", "https://jobs.lever.co/x/1", relevance=99, posted_at=now - timedelta(days=9))
+    undated = _job("Undated Intern", "https://jobs.lever.co/x/2", relevance=98)
+    fresh = _job("Fresh Intern", "https://jobs.lever.co/x/3", relevance=60, posted_at=now - timedelta(hours=2))
+    ids = lambda q: [j["id"] for j in ext.get("/api/ext/queue" + q).json()["jobs"]]  # noqa: E731
+    assert ids("?order=newest") == [fresh, old, undated]
+    assert ids("?order=newest&limit=1") == [fresh]
+    assert ids("?limit=1") == [old]
+
+
 def test_a_closed_link_is_reported_but_the_job_is_not_closed(ext):
     jid = _job()
     assert ext.post("/api/ext/outcome", json={"job_id": jid, "outcome": "closed", "note": "Says it is no longer open"}).status_code == 200
