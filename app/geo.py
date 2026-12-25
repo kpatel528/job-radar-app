@@ -40,7 +40,9 @@ def remote_scope(locs: list[str], text: str = "") -> str | None:
             return "us_only"
         if not any(w in place for w in ("canada", "north america", "anywhere", "worldwide", "global", "americas")):
             return "other_only"
-    if re.search(r"(anywhere|worldwide|global(ly)?)\b", blob):
+    # "a global company" with the word "remote" somewhere else says nothing about where you can work from
+    wide = r"(anywhere|worldwide|global(ly)?)\b"
+    if re.search(wide, " ".join(locs).lower()) or re.search(rf"(remote|work from)[^.\n]{{0,30}}\b{wide}|\b{wide}[^.\n]{{0,15}}\bremote", blob):
         return "worldwide"
     if "north america" in blob:
         return "north_america"

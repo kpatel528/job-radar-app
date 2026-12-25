@@ -5,22 +5,18 @@ Ashby       https://api.ashbyhq.com/posting-api/job-board/{name}?includeCompensa
 Configured per employer in Settings -> employer_boards."""
 from __future__ import annotations
 
-import html
-import re
 from datetime import datetime, timezone
 
 import httpx
 
 from ..geo import is_canada, remote_scope
-from .base import RawJob, SourceAdapter, SourceError
-
-
-def _strip(h: str | None) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(h or ""))).strip()
+from .base import RawJob, SourceAdapter, SourceError, employment_type
+from .base import clean_html as _strip
 
 
 class EmployerBoard(SourceAdapter):
     kind = "employer_board"
+    parallel = True
 
     def __init__(self, ats: str, token: str, company: str):
         self.ats, self.token, self.company = ats, token, company
@@ -60,7 +56,6 @@ class EmployerBoard(SourceAdapter):
                 p = datetime.fromisoformat(str(posted).replace("Z", "+00:00")) if posted else None
             except ValueError:
                 p = None
-            et = "internship" if re.search(r"intern|co-?op", title, re.I) else ("parttime" if re.search(r"part[- ]time", title, re.I) else "fulltime")
             out.append(RawJob(source_key=self.key, source_job_id=str(jid), company=self.company, title=title, url=url, locations=locs,
-                              posted_at=p, description=desc[:20000], employment_type=et, verified_source=True))
+                              posted_at=p, description=desc[:20000], employment_type=employment_type(title), verified_source=True))
         return out

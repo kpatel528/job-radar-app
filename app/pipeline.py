@@ -1,7 +1,9 @@
 """Run orchestration: fetch -> baseline/freshness -> dedup/merge -> score -> top picks -> notifications."""
 from __future__ import annotations
 
+import contextvars
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from rapidfuzz import fuzz
@@ -172,7 +174,12 @@ def _run(kind, adapters, now, use_ai) -> dict:
         s.add(run)
         s.flush()
         run_id = run.id
+        off = set(s.execute(select(Source.key).where(Source.enabled.is_(False))).scalars())
     stats = {"sources": {}, "new": 0, "seen": 0, "errors": 0}
+    # Free sources need only the settings, so they are fetched side by side; storing what they found stays one at a time.
+    pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="source")
+    ready = {ad.key: pool.submit(contextvars.copy_context().run, ad.fetch, None, settings) for ad in adapters if ad.parallel and ad.key not in off}
+    pool.shutdown(wait=False)
     for ad in adapters:
         with session_scope() as s:
             settings = get_settings(s)
@@ -197,7 +204,7 @@ def _run(kind, adapters, now, use_ai) -> dict:
                     JobSource.source_key.like("theirstack:%"), JobSource.seen_at >= now - timedelta(days=4))).scalars().all()
                 settings = {**settings, "_known_ids": known}
             try:
-                raws = ad.fetch(since, settings)
+                raws = ready[ad.key].result() if ad.key in ready else ad.fetch(since, settings)
             except SourceError as e:
                 sr.status, sr.error, sr.finished_at = "failed", str(e)[:500], datetime.now(timezone.utc)
                 stats["errors"] += 1
@@ -228,7 +235,7 @@ def _run(kind, adapters, now, use_ai) -> dict:
                 src.baseline_taken_at = now
             src.last_success_at = now
             stats["sources"][ad.key] = {"status": "success", "seen": len(raws), "new": new, "baseline": is_baseline,
-                                        "skipped_old": too_old}
+                                        "skipped_old": too_old, **({"note": ad.note} if ad.note else {})}
             stats["new"] += new
             stats["seen"] += len(raws)
     # ---- score + AI + top picks + notify ----

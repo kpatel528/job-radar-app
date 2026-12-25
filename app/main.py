@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, false, func, or_, select
 from starlette.concurrency import run_in_threadpool
 
 from . import (
@@ -54,6 +54,7 @@ from .models import (
     Assessment,
     AuditLog,
     BankCandidate,
+    Company,
     Document,
     Interview,
     Job,
@@ -231,48 +232,52 @@ def runs():
 
 
 # ---------------- jobs ----------------
+JOB_TABS = ("top", "A", "B", "C", "linkedin", "INTL", "all", "dismissed")
+
+
 @app.get("/api/jobs")
 def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new: bool = True, show_ineligible: bool = False,
-         limit: int = Query(300, ge=1, le=500), offset: int = Query(0, ge=0, le=100_000), posted_days: int = Query(0, ge=0, le=3650)):
+         limit: int = Query(300, ge=1, le=500), offset: int = Query(0, ge=0, le=100_000), posted_days: int = Query(0, ge=0, le=3650), sort: str = "best"):
     with db.session_scope() as s:
-        settings = get_settings(s)
-        cut = settings["cutoffs"]
-        stmt = select(Job).where(Job.dismissed.is_(False))
-        if tab == "top":
-            latest = s.execute(select(func.max(Job.top_pick_run_id))).scalar()
-            stmt = stmt.where(Job.top_pick_run_id == latest) if latest else stmt.where(False)
-        elif tab == "INTL":
-            stmt = stmt.where(Job.international.is_(True))
-        elif tab in ("A", "B", "C"):
-            stmt = stmt.where(Job.track == tab, Job.international.is_(False), Job.relevance >= cut[f"tab_{tab}"])
-        elif tab == "linkedin":
-            stmt = stmt.where(Job.sources.any(or_(JobSource.source_key == "theirstack:linkedin",
-                                                  JobSource.source_url.ilike("%linkedin.com/%"))))
-        elif tab == "all":
-            pass
-        if only_new and tab not in ("top", "all"):
-            stmt = stmt.where(Job.is_new.is_(True))
-        if kind:
-            stmt = stmt.where(Job.employment_type == kind)
-        if posted_days > 0:  # "posted in the last N days" (jobs without a posted date are left out)
-            stmt = stmt.where(Job.posted_at >= datetime.now(timezone.utc) - timedelta(days=posted_days))
-        if elig:
-            stmt = stmt.where(Job.eligibility == elig)
-        elif not show_ineligible and tab != "top":
-            stmt = stmt.where(or_(Job.eligibility != "no", Job.eligibility.is_(None)))
-        if q:
-            like = "%" + re.sub(r"([\\%_])", r"\\\1", q[:100]) + "%"  # what was typed, literally
-            stmt = stmt.where(or_(Job.title.ilike(like, escape="\\"), Job.description.ilike(like, escape="\\")))
-        rows = s.execute(stmt.order_by(Job.relevance.desc().nulls_last(), Job.first_seen_at.desc(), Job.id.desc()).limit(limit + 1).offset(offset)).scalars().all()
+        cut = get_settings(s)["cutoffs"]
+        latest = s.execute(select(func.max(Job.top_pick_run_id))).scalar()
+
+        def scope(t: str, ineligible: bool) -> list:
+            """The conditions behind one tab, with the filters the person has set."""
+            w = [Job.dismissed.is_(t == "dismissed")]
+            if t == "top":
+                w.append(Job.top_pick_run_id == latest if latest else false())
+            elif t == "INTL":
+                w.append(Job.international.is_(True))
+            elif t in ("A", "B", "C"):
+                w += [Job.track == t, Job.international.is_(False), Job.relevance >= cut[f"tab_{t}"]]
+            elif t == "linkedin":
+                w.append(Job.sources.any(or_(JobSource.source_key == "theirstack:linkedin", JobSource.source_url.ilike("%linkedin.com/%"))))
+            if only_new and t not in ("top", "all", "dismissed"):
+                w.append(Job.is_new.is_(True))
+            if kind:
+                w.append(Job.employment_type == kind)
+            if posted_days > 0:  # "posted in the last N days" (jobs without a posted date are left out)
+                w.append(Job.posted_at >= datetime.now(timezone.utc) - timedelta(days=posted_days))
+            if elig:
+                w.append(Job.eligibility == elig)
+            elif not ineligible and t not in ("top", "dismissed"):
+                w.append(or_(Job.eligibility != "no", Job.eligibility.is_(None)))
+            if q:
+                like = "%" + re.sub(r"([\\%_])", r"\\\1", q[:100]) + "%"  # what was typed, literally
+                w.append(or_(Job.title.ilike(like, escape="\\"), Job.description.ilike(like, escape="\\"),
+                             Job.company_id.in_(select(Company.id).where(Company.name.ilike(like, escape="\\")))))
+            return w
+
+        by = [Job.posted_at.desc().nulls_last()] if sort == "newest" else [Job.relevance.desc().nulls_last(), Job.first_seen_at.desc()]
+        rows = s.execute(select(Job).where(*scope(tab, show_ineligible)).order_by(*by, Job.id.desc()).limit(limit + 1).offset(offset)).scalars().all()
         more, rows = len(rows) > limit, rows[:limit]
-        hidden = 0
-        if not show_ineligible and tab in ("A", "B", "C", "INTL"):
-            hidden = s.execute(select(func.count()).select_from(Job).where(Job.eligibility == "no", Job.dismissed.is_(False),
-                               *( [Job.track == tab, Job.international.is_(False)] if tab in ("A", "B", "C") else [Job.international.is_(True)]),
-                               *( [Job.is_new.is_(True)] if only_new else []))).scalar()
+        tallies = [func.count().filter(and_(*scope(t, show_ineligible))) for t in JOB_TABS]
+        *counts, wide = s.execute(select(*tallies, func.count().filter(and_(*scope(tab, True)))).select_from(Job)).one()
+        counts = dict(zip(JOB_TABS, counts, strict=True))
         saved = dict(s.execute(select(Application.job_id, Application.stage).where(Application.job_id.in_([j.id for j in rows]))).all())
         out = [dict(job_out(j), stage=saved.get(j.id)) for j in rows]
-        return {"jobs": out, "hidden_ineligible": hidden, "more": more}
+        return {"jobs": out, "hidden_ineligible": max(0, wide - counts[tab]) if tab in counts else 0, "more": more, "counts": counts}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -320,6 +325,17 @@ def dismiss(job_id: int):
         if not j:
             raise HTTPException(404)
         j.dismissed = True
+        return {"ok": True}
+
+
+@app.post("/api/jobs/{job_id}/restore")
+def restore(job_id: int):
+    """Undo a dismissal."""
+    with db.session_scope() as s:
+        j = s.get(Job, job_id)
+        if not j:
+            raise HTTPException(404)
+        j.dismissed = False
         return {"ok": True}
 
 

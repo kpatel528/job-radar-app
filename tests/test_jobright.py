@@ -36,9 +36,11 @@ def test_adapter_marks_us_only_as_international(monkeypatch):
         def raise_for_status(self):
             pass
     monkeypatch.setattr(J.httpx, "get", lambda *a, **k: R())
-    jobs = J.JobrightList("jobright-ai/x", "fulltime", "Software Engineering").fetch(None, {})
+    jobs = J.JobrightList("jobright-ai/x", "fulltime", "Software Engineering").fetch(None, {"entry_level_only": False})
     by = {j.title: j for j in jobs}
     assert not by["Software Engineer, New Grad"].international
     assert not by["Data Intern"].international and "Remote" in by["Data Intern"].locations
     assert by["Analyst"].international
     assert all(j.source_key == "jobright:x" for j in jobs)
+    kept = {j.title for j in J.JobrightList("jobright-ai/x", "fulltime", "Software Engineering").fetch(None, {})}
+    assert "Software Engineer, New Grad" in kept and "Analyst" not in kept  # a title that says no is not stored

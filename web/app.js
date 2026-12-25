@@ -23,7 +23,9 @@ function ago(iso) {
 }
 const TRACK = { A: "Quant", B: "SWE / Data", C: "IT", null: "—" };
 const ELIG = { ok: "Eligible", unclear: "Check eligibility", no: "Not eligible" };
-const state = { tab: "top", kind: "", q: "", onlyNew: true, showInelig: false, posted: "", pipeView: "kanban", settingsTab: "keys", kIdx: -1, status: null };
+const VIEW = (() => { try { return JSON.parse(localStorage.getItem("jr.view") || "{}"); } catch { return {}; } })(); // the Jobs filters, remembered on this device
+const saveView = () => localStorage.setItem("jr.view", JSON.stringify({ tab: state.tab, kind: state.kind, onlyNew: state.onlyNew, showInelig: state.showInelig, posted: state.posted, sort: state.sort }));
+const state = { tab: "top", kind: "", onlyNew: true, showInelig: false, posted: "", sort: "best", ...VIEW, q: "", undo: [], pipeView: "kanban", settingsTab: "keys", kIdx: -1, status: null };
 
 // ---------------- icons (24px stroke) ----------------
 const ICONS = {
@@ -55,6 +57,7 @@ const icon = (n, size = 17) => `<svg width="${size}" height="${size}" viewBox="0
 const N = (v) => Number(v);
 const DO = {
   runNow: () => runNow(),
+  shortcuts: () => shortcuts(),
   openApp: (d) => openApp(N(d.a)),
   openJob: (d) => openJob(N(d.a)),
   tailorFor: (d) => tailorFor(N(d.a)),
@@ -89,11 +92,19 @@ document.addEventListener("change", (e) => { if (e.target.matches?.("input[data-
 $("#skip")?.addEventListener("click", (e) => { e.preventDefault(); $("#main").focus(); });
 
 // ---------------- feedback ----------------
-function toast(msg, kind = "") {
+// A toast can carry one button (Undo). It waits while the pointer or the keyboard is on it.
+function toast(msg, kind = "", action = null) {
   const t = document.createElement("div");
   t.className = `toast ${kind}`; t.textContent = msg;
-  $("#toasts").appendChild(t);
-  setTimeout(() => t.remove(), kind === "err" ? 7000 : 4000);
+  let timer;
+  const go = () => { clearTimeout(timer); timer = setTimeout(() => t.remove(), kind === "err" || action ? 7000 : 4000); };
+  if (action) {
+    const b = document.createElement("button");
+    b.textContent = action.label; b.onclick = () => { t.remove(); action.run(); };
+    t.append(b);
+  }
+  t.onmouseenter = t.onfocusin = () => clearTimeout(timer); t.onmouseleave = t.onfocusout = go;
+  $("#toasts").appendChild(t); go();
 }
 // ---------------- background tasks ----------------
 // Long actions (tailoring, model comparisons, searches) run as tasks. The page never waits on them: it remembers
@@ -189,36 +200,74 @@ function scoreRing(v, sm = false) {
   const r = Math.round(v), cls = r >= 75 ? "hi" : r >= 55 ? "mid" : "lo";
   return `<div class="score ${cls} ${sm ? "sm" : ""}" style="--v:${r}" title="Relevance ${r}/100"><span>${r}</span></div>`;
 }
-function badges(j) {
-  let b = `<span class="badge b-${esc(j.eligibility)}">${ELIG[j.eligibility] || "?"}</span>`;
-  if (j.priority === "High") b += `<span class="badge b-High">High priority</span>`;
-  for (const f of j.flags || []) b += `<span class="badge ${f.includes("scam") || f === "Suspicious" ? "b-no" : ""}">${esc(f)}</span>`;
-  if (j.linkedin) b += `<span class="badge">LinkedIn</span>`;
-  if (j.reopened) b += `<span class="badge">Reopened</span>`;
-  if (j.watchlist) b += `<span class="badge b-violet">★ Watchlist</span>`;
+// Only what stands out gets a badge: every row saying "Eligible" tells you nothing.
+function badges(j, full = false) {
+  let b = full || j.eligibility !== "ok" ? `<span class="badge b-${esc(j.eligibility)}">${ELIG[j.eligibility] || "Not checked"}</span>` : "";
   if (j.stage) b += `<span class="badge b-ok">${esc(j.stage)}</span>`;
+  if (full && j.priority === "High") b += `<span class="badge b-High">High priority</span>`;
+  for (const f of j.flags || []) b += `<span class="badge ${f.includes("scam") || f === "Suspicious" ? "b-no" : ""}">${esc(f)}</span>`;
+  if (j.reopened) b += `<span class="badge">Reopened</span>`;
+  if (j.watchlist) b += `<span class="badge b-violet">Watchlist</span>`;
+  if (j.deadline) b += `<span class="badge b-unclear">Closes ${esc(j.deadline)}</span>`;
   return b;
 }
+const SOURCES = { directory: "Employer directory", jobbank: "Job Bank", himalayas: "Himalayas", jobicy: "Jobicy", remoteok: "Remote OK", adzuna: "Adzuna", theirstack: "TheirStack", "theirstack:linkedin": "LinkedIn, through TheirStack", manual: "Added by you" };
+function sourceName(k) {
+  if (SOURCES[k]) return SOURCES[k];
+  if (/^theirstack:/.test(k)) return `TheirStack, ${k.slice(11)}`;
+  const [kind, a = "", b = ""] = String(k || "").split(":"), words = (x) => x.replace(/^20\d\d-/, "").replace(/[-_]/g, " ");
+  if (kind === "board") return `${b[0]?.toUpperCase() || ""}${b.slice(1)} careers page`;
+  if (kind === "jobright") return `Jobright, ${words(a)}`;
+  if (kind === "github" || kind === "list") { const [owner, repo = ""] = a.split("/"); return repo === "" ? words(owner) : `${words(repo)} by ${owner}${b ? ` (${words(b)})` : ""}`; }
+  return words(k);
+}
+const TYPES = { internship: "Internship", fulltime: "Full-time", parttime: "Part-time", contract: "Contract" };
 const initials = (n) => esc((n || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase());
-function jobList(jobs, emptyHtml) {
-  if (!jobs.length) return emptyHtml || empty("No jobs here yet", "New matches appear after each search run.", `<button class="primary" data-do="runNow">Run search now</button>`);
-  return `<div class="jlist" id="jlist">${jobs.map((j, i) => `
-    <div class="jrow" data-id="${j.id}" data-i="${i}" tabindex="0">
+// How long a posting has been up decides what to read first, so the "Newest" order groups by it.
+const AGES = [[6, "Last 6 hours"], [24, "Last 24 hours"], [72, "Last 3 days"], [168, "This week"], [Infinity, "Older"]];
+const ageOf = (j) => { const h = (Date.now() - new Date(j.posted_at || j.first_seen_at)) / 36e5; return AGES.find(([n]) => h <= n)[1]; };
+function jobRow(j, i) {
+  const where = (j.locations || []).slice(0, 2).join(" or ") + ((j.locations || []).length > 2 ? ` and ${j.locations.length - 2} more` : ""), b = badges(j);
+  return `<div class="jrow" data-id="${j.id}" data-i="${i}" tabindex="0" role="button" aria-label="${esc(`${j.title}, ${j.company}`)}">
       ${scoreRing(j.relevance)}
-      <div style="min-width:0">
+      <div class="jmain">
         <div class="t">${esc(j.title)}</div>
-        <div class="m"><span class="avatar">${initials(j.company)}</span> ${esc(j.company)} · ${esc((j.locations || []).slice(0, 2).join(" · ") || "Location not stated")} · ${esc(j.employment_type || "type?")}${j.term ? " · " + esc(j.term) : ""} · ${esc(TRACK[j.track])}</div>
-        <div>${badges(j)}</div>
+        <div class="m"><b>${esc(j.company)}</b><span>${esc(where || "Location not stated")}</span></div>
+        <div class="m2"><span>${esc(TYPES[j.employment_type] || "Type not stated")}${j.term ? `, ${esc(j.term)}` : ""}</span>${b}</div>
       </div>
-      <div class="side-r" style="display:flex;align-items:center;gap:12px">
+      <div class="side-r">
+        <time class="when${(Date.now() - new Date(j.posted_at || 0)) < 864e5 ? " fresh" : ""}" title="${j.posted_at ? "Posted" : "First seen"} ${esc(fmtDate(j.posted_at || j.first_seen_at))}">${ago(j.posted_at || j.first_seen_at)}</time>
         <div class="acts">
-          ${j.stage ? "" : `<button class="sm primary" data-act="save" title="Save (s)">Save</button>`}
-          <button class="sm" data-act="dismiss" title="Dismiss (d)">Dismiss</button>
-          <a class="btn sm" href="${esc(j.apply_url)}" target="_blank" rel="noopener" title="Open posting (o)" data-act="open">${icon("ext", 14)}</a>
+          ${j.dismissed ? `<button class="sm" data-act="restore">Put back</button>` : `${j.stage ? "" : `<button class="sm primary" data-act="save" title="Save (S)">Save</button>`}
+          <button class="sm" data-act="dismiss" title="Dismiss (D)">Dismiss</button>`}
+          <a class="btn sm" href="${esc(j.apply_url)}" target="_blank" rel="noopener" title="Open posting (O)" aria-label="Open posting" data-act="open">${icon("ext", 14)}</a>
         </div>
-        <div class="when" title="${j.posted_at ? "Posted" : "First seen"} ${esc(fmtDate(j.posted_at || j.first_seen_at))}">${j.posted_at ? "posted " : "seen "}${ago(j.posted_at || j.first_seen_at)}</div>
       </div>
-    </div>`).join("")}</div>`;
+    </div>`;
+}
+function jobList(jobs, emptyHtml, grouped = false) {
+  if (!jobs.length) return emptyHtml || empty("No jobs here yet", "New matches appear after each search run.", `<button class="primary" data-do="runNow">Run search now</button>`);
+  let last = "";
+  return `<div class="jlist" id="jlist">${jobs.map((j, i) => {
+    const g = grouped ? ageOf(j) : "", head = g && g !== last ? `<h2 class="jgroup">${g}</h2>` : "";
+    last = g;
+    return head + jobRow(j, i);
+  }).join("")}</div>`;
+}
+function focusRow(i, scroll = true) {
+  const rows = $$("#main .jrow");
+  state.kIdx = Math.max(0, Math.min(rows.length - 1, i));
+  rows.forEach((r, n) => { r.classList.toggle("kfocus", n === state.kIdx); });
+  if (scroll) rows[state.kIdx]?.scrollIntoView({ block: "nearest" });
+  return rows[state.kIdx];
+}
+// On a wide screen the Jobs page reads like an inbox: the list stays on the left and the chosen job opens beside it.
+const wide = matchMedia("(min-width: 1180px)");
+const docked = () => state.lastPage === "jobs" && wide.matches;
+function pick(row, scroll = true) {
+  if (!row) return;
+  focusRow($$("#main .jrow").indexOf(row), scroll);
+  openJob(+row.dataset.id).catch((e) => toast(e.message, "err"));
 }
 function bindJobRows(root, reload) {
   $$(".jrow", root).forEach((r) => {
@@ -230,15 +279,39 @@ function bindJobRows(root, reload) {
         quickAct(+r.dataset.id, a.dataset.act, r, reload);
         return;
       }
-      state.kIdx = +r.dataset.i; openJob(+r.dataset.id);
+      pick(r, false);
     });
   });
+}
+async function undoDismiss() {
+  const u = state.undo.pop();
+  if (!u) return toast("Nothing to undo");
+  await post(`/api/jobs/${u.id}/restore`, {});
+  toast(`Put back: ${u.title}`, "ok"); refreshCounts(); route(true);
+}
+function dismissed(id, title) {
+  state.undo.push({ id, title });
+  toast(`Dismissed: ${title}`, "", { label: "Undo", run: () => { state.undo = [...state.undo.filter((x) => x.id !== id), { id, title }]; undoDismiss().catch((e) => toast(e.message, "err")); } });
 }
 async function quickAct(id, what, row, reload) {
   try {
     await api(`/api/jobs/${id}/${what}`, { method: "POST" });
-    if (what === "dismiss" && row) { row.style.opacity = ".35"; setTimeout(() => row.remove(), 180); toast("Dismissed"); }
-    else { toast("Saved to your pipeline", "ok"); reload && reload(); }
+    if (what === "dismiss" || what === "restore") {
+      const title = $(".t", row)?.textContent || "job", i = $$("#main .jrow").indexOf(row), group = row.previousElementSibling;
+      row.remove();
+      if (group?.matches(".jgroup") && !group.nextElementSibling?.matches(".jrow")) group.remove();
+      if (what === "dismiss") dismissed(id, title); else toast(`Put back: ${title}`, "ok");
+      const n = $(".tabs .on .count"); if (n && +n.textContent) n.textContent = +n.textContent - 1;
+      const left = $$("#main .jrow");
+      if (!left.length) reload && reload();
+      else if (docked() && what === "dismiss") pick(left[Math.min(i, left.length - 1)]);
+      else focusRow(Math.min(i, left.length - 1), false);
+    } else {
+      toast("Saved to your pipeline", "ok");
+      $('[data-act="save"]', row)?.remove();
+      $(".m2", row)?.insertAdjacentHTML("beforeend", `<span class="badge b-ok">Saved</span>`);
+      if (docked() && row.classList.contains("kfocus")) openJob(id);
+    }
     refreshCounts();
   } catch (e) { toast(e.message, "err"); }
 }
@@ -287,15 +360,15 @@ async function pageToday() {
     ${st.missed_slots.length ? `<div class="banner">${icon("bell")}<span class="grow">The ${st.missed_slots.join(", ")} search didn't run (the Mac was asleep or the app was closed).</span><button class="primary" data-do="runNow">Run it now</button></div>` : ""}
     ${setupSteps(st, st.secrets, bank)}
     <div class="grid">
-      <div class="card stat"><div class="label">Top picks</div><div class="n">${top.jobs.length}</div><div class="sub">from the latest run</div></div>
-      <div class="card stat"><div class="label">Active applications</div><div class="n">${active}</div><div class="sub">${pc["Applied"] || 0} applied · ${pc["Interviewing"] || 0} interviewing</div></div>
+      <a class="card stat" href="#jobs"><div class="label">Top picks</div><div class="n">${top.jobs.length}</div><div class="sub">from the latest search</div></a>
+      <a class="card stat" href="#pipeline"><div class="label">Active applications</div><div class="n">${active}</div><div class="sub">${pc["Applied"] || 0} applied, ${pc["Interviewing"] || 0} interviewing</div></a>
       <div class="card stat"><div class="label">Reminders due</div><div class="n">${rem.length}</div><div class="sub">${rem.filter((r) => r.overdue).length} overdue</div></div>
       <div class="card stat"><div class="label">Budget this month</div><div class="n">$${b.month_total.toFixed(2)}</div>${bar(b.pct_total)}<div class="sub">of $${b.caps.total_monthly} · today $${b.today.toFixed(2)}</div></div>
     </div>
     <div class="cols-2">
-      <div><div class="section-title"><h2>Top picks</h2><span class="tiny muted"><span class="kbd">j</span>/<span class="kbd">k</span> move · <span class="kbd">s</span> save · <span class="kbd">d</span> dismiss · <span class="kbd">o</span> open</span></div>
+      <div><div class="section-title"><h2>Top picks</h2><button class="ghost sm keys-btn" data-do="shortcuts">Keyboard shortcuts <span class="kbd">?</span></button></div>
         ${jobList(top.jobs, empty("No top picks yet", "Top picks are the best eligible matches from the latest search.", `<button class="primary" data-do="runNow">Run search now</button>`))}</div>
-      <div><div class="section-title"><h2>Due soon</h2><a href="#pipeline" class="small" data-do="calendar">Calendar →</a></div>${remindersBlock(rem)}
+      <div><div class="section-title"><h2>Due soon</h2><a href="#pipeline" class="small" data-do="calendar">Calendar</a></div>${remindersBlock(rem)}
         <h2>Pipeline</h2><div class="card">${Object.entries(pc).filter(([k]) => k !== "Closed").map(([k, n]) => `<div class="bars" style="grid-template-columns:110px 1fr 28px;margin:5px 0"><span class="small">${esc(k)}</span>
           <div class="bar"><div style="width:${(n / maxStage) * 100}%"></div></div><span class="small right">${n}</span></div>`).join("")}</div>
         <p class="tiny muted">Searches run at ${st.schedule.main_runs.join(" and ")} Toronto time${st.mode === "cloud" ? " (hosted)" : " while this Mac is awake"}. Top picks never include ineligible or suspicious postings.</p></div>
@@ -304,30 +377,55 @@ async function pageToday() {
 }
 
 // ---------------- Jobs ----------------
+const TABS = [["top", "Top picks"], ["A", "Quant"], ["B", "SWE / Data"], ["C", "IT"], ["linkedin", "LinkedIn"], ["INTL", "International"], ["all", "Everything"], ["dismissed", "Dismissed"]];
+// An empty list says why it is empty and offers the way out.
+function noJobs(res) {
+  const all = `<button data-set="tab:all">Show everything (${res.counts?.all ?? 0})</button>`;
+  if (state.tab === "dismissed") return empty("Nothing dismissed", "Jobs you dismiss wait here, so you can put one back.");
+  if (state.q || state.kind || state.posted) return empty("No job matches these filters", `${state.q ? `Nothing here mentions “${esc(state.q)}”. ` : ""}Remove a filter, or look in every tab.`, `<button class="primary" data-set="clear">Clear the filters</button>${all}`);
+  if (state.onlyNew && !["top", "all"].includes(state.tab)) return empty("Nothing new here since the last search", "Older jobs in this tab are hidden while “New only” is on.", `<button class="primary" data-set="onlyNew:">Show older jobs too</button>${all}`);
+  if (state.tab === "top") return empty("No top picks from the latest search", "Top picks are the best matches you're eligible for, posted in the last 24 hours. Searches run twice a day.", `<button class="primary" data-do="runNow">Run search now</button>${all}`);
+  return empty("No jobs in this tab yet", "They appear here as searches find them.", all);
+}
 async function pageJobs() {
-  const params = new URLSearchParams({ tab: state.tab, kind: state.kind, q: state.q, only_new: state.onlyNew, show_ineligible: state.showInelig, posted_days: state.posted || 0 });
+  saveView();
+  const ask = (state.asked = Symbol("jobs"));
+  const params = new URLSearchParams({ tab: state.tab, kind: state.kind, q: state.q, only_new: state.onlyNew, show_ineligible: state.showInelig, posted_days: state.posted || 0, sort: state.sort });
   const res = await api("/api/jobs?" + params);
-  const tabs = [["top", "Top picks"], ["A", "Quant"], ["B", "SWE / Data"], ["C", "IT"], ["linkedin", "LinkedIn"], ["INTL", "International"], ["all", "Everything"]];
+  if (state.asked !== ask || state.lastPage !== "jobs") return; // a later choice, or another page, has taken over
+  const typing = document.activeElement?.id === "fQ", keep = $(".jrow.kfocus")?.dataset.id;
   $("#main").innerHTML = `
-    ${pageHead("Jobs", `${res.jobs.length} shown${res.hidden_ineligible ? ` · ${res.hidden_ineligible} ineligible hidden` : ""}`)}
-    <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${state.tab === k}" class="${state.tab === k ? "on" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
+    ${pageHead("Jobs", `${res.jobs.length}${res.more ? "+" : ""} ${res.jobs.length === 1 ? "job" : "jobs"}${res.hidden_ineligible ? `, ${res.hidden_ineligible} you're not eligible for hidden` : ""}`, `<button class="ghost sm keys-btn" data-do="shortcuts">Keyboard shortcuts <span class="kbd">?</span></button>`)}
+    <div class="tabs" role="tablist" aria-label="Kind of job">${TABS.map(([k, l]) => `<button role="tab" aria-selected="${state.tab === k}" class="${state.tab === k ? "on" : ""}" data-tab="${k}">${l}<span class="count">${res.counts?.[k] ?? ""}</span></button>`).join("")}</div>
     <div class="filters">
-      <select id="fKind" aria-label="Job type"><option value="">All types</option>${["internship", "fulltime", "parttime", "contract"].map((k) => `<option value="${k}" ${state.kind === k ? "selected" : ""}>${{ internship: "Internship / co-op", fulltime: "Full-time", parttime: "Part-time", contract: "Contract" }[k]}</option>`).join("")}</select>
-      <input id="fQ" placeholder="Filter by title or description" value="${esc(state.q)}" style="min-width:260px">
-      <select id="fPosted" aria-label="Posted within"><option value="">Posted: any time</option>${[["1", "Last 24 hours"], ["3", "Last 3 days"], ["7", "Last 7 days"], ["14", "Last 14 days"], ["30", "Last 30 days"]].map(([v, l]) => `<option value="${v}" ${state.posted === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <input id="fQ" type="search" placeholder="Title, company or description" aria-label="Filter jobs" value="${esc(state.q)}">
+      <select id="fSort" aria-label="Order"><option value="best">Best match first</option><option value="newest" ${state.sort === "newest" ? "selected" : ""}>Newest first</option></select>
+      <select id="fKind" aria-label="Job type"><option value="">All types</option>${Object.entries(TYPES).map(([k, l]) => `<option value="${k}" ${state.kind === k ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <select id="fPosted" aria-label="Posted within"><option value="">Posted any time</option>${[["1", "Last 24 hours"], ["3", "Last 3 days"], ["7", "Last 7 days"], ["14", "Last 14 days"], ["30", "Last 30 days"]].map(([v, l]) => `<option value="${v}" ${state.posted === v ? "selected" : ""}>${l}</option>`).join("")}</select>
       <label class="check"><input type="checkbox" id="fNew" ${state.onlyNew ? "checked" : ""}> New only</label>
       <label class="check"><input type="checkbox" id="fInel" ${state.showInelig ? "checked" : ""}> Show ineligible</label>
-      ${state.q || state.kind || state.posted ? `<button class="ghost sm" id="fClear">Clear filters</button>` : ""}
+      ${state.q || state.kind || state.posted ? `<button class="ghost sm" data-set="clear">Clear filters</button>` : ""}
     </div>
-    ${jobList(res.jobs, empty("Nothing matches", state.onlyNew && state.tab !== "top" && state.tab !== "all" ? "Try turning off “New only”." : "Try another tab or clear the filters."))}`;
-  $$("[data-tab]").forEach((b) => b.addEventListener("click", () => { state.tab = b.dataset.tab; state.kIdx = -1; pageJobs(); }));
-  $("#fKind").onchange = (e) => { state.kind = e.target.value; pageJobs(); };
-  $("#fQ").onchange = (e) => { state.q = e.target.value; pageJobs(); };
-  $("#fPosted").onchange = (e) => { state.posted = e.target.value; if (state.posted) state.onlyNew = false; pageJobs(); };
-  $("#fNew").onchange = (e) => { state.onlyNew = e.target.checked; pageJobs(); };
-  $("#fInel").onchange = (e) => { state.showInelig = e.target.checked; pageJobs(); };
-  if ($("#fClear")) $("#fClear").onclick = () => { state.q = ""; state.kind = ""; state.posted = ""; $("#gsearch").value = ""; pageJobs(); };
+    ${jobList(res.jobs, noJobs(res), state.sort === "newest")}`;
+  const set = (patch) => { Object.assign(state, patch); return pageJobs().catch((e) => toast(e.message, "err")); };
+  $$("[data-tab]").forEach((b) => b.addEventListener("click", () => { state.kIdx = -1; closeDrawer(); set({ tab: b.dataset.tab }); }));
+  $("#fKind").onchange = (e) => set({ kind: e.target.value });
+  $("#fSort").onchange = (e) => set({ sort: e.target.value });
+  $("#fPosted").onchange = (e) => set({ posted: e.target.value, ...(e.target.value ? { onlyNew: false } : {}) });
+  $("#fNew").onchange = (e) => set({ onlyNew: e.target.checked });
+  $("#fInel").onchange = (e) => set({ showInelig: e.target.checked });
+  let wait; const q = $("#fQ");
+  q.oninput = () => { clearTimeout(wait); wait = setTimeout(() => { $("#gsearch").value = q.value.trim(); set({ q: q.value.trim() }); }, 300); };
+  if (typing) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+  $$("[data-set]").forEach((b) => (b.onclick = () => {
+    const [k, v = ""] = b.dataset.set.split(":");
+    if (k === "clear") { $("#gsearch").value = ""; return set({ q: "", kind: "", posted: "" }); }
+    return set({ [k]: k === "onlyNew" ? !!v : v });
+  }));
   bindJobRows($("#main"), pageJobs);
+  const same = keep && $(`.jrow[data-id="${CSS.escape(keep)}"]`);
+  if (same) focusRow($$("#main .jrow").indexOf(same), false);
+  else if (docked() && res.jobs.length && !typing && !$("#drawer").classList.contains("open") && !location.hash.includes("/")) pick($("#main .jrow"), false);
 }
 
 // ---------------- Pipeline ----------------
@@ -443,14 +541,23 @@ async function pageAdd() {
 }
 
 // ---------------- Runs ----------------
+const RUN_KINDS = { scheduled: "Scheduled search", manual: "Search you started", "quick-add": "Job you added", sheets: "Shared sheets", import: "Import" };
 async function pageRuns() {
-  const runs = await api("/api/runs");
-  $("#main").innerHTML = `${pageHead("Runs", "Every search, what each source returned, and any errors.")}
-    ${runs.map((r) => `<div class="card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="dot ${r.status === "success" ? "ok" : r.status === "partial" ? "warn" : r.status === "running" ? "" : "bad"}"></span>
-      <b>#${r.id} · ${esc(r.kind)}</b><span class="badge">${esc(r.status)}</span><span class="muted small">${fmtDate(r.started_at)}</span>
-      ${r.stats?.new != null ? `<span class="small">${r.stats.new} new · ${r.stats.top_picks ?? 0} top picks</span>` : ""}${r.stats?.ai_note ? `<span class="tiny muted">${esc(r.stats.ai_note)}</span>` : ""}</div>
-    <details style="margin-top:8px"><summary class="small">${r.sources.length} sources</summary><table style="margin-top:8px"><tr><th>Source</th><th>Status</th><th>Seen</th><th>New</th><th>Error</th></tr>
-    ${r.sources.map((x) => `<tr><td class="small">${esc(x.source)}</td><td><span class="badge ${x.status === "ok" ? "b-ok" : x.status === "error" ? "b-no" : ""}">${esc(x.status)}</span></td><td>${x.seen}</td><td>${x.new}</td><td class="tiny">${esc(x.error || "")}</td></tr>`).join("")}</table></details></div>`).join("") || empty("No runs yet", "Run your first search.", `<button class="primary" data-do="runNow">Run search now</button>`)}`;
+  const runs = await api("/api/runs"), searches = runs.filter((r) => r.sources.length);
+  const card = (r, open) => {
+    const bad = r.sources.filter((x) => x.status === "failed"), notes = r.stats?.sources || {};
+    const mins = r.finished_at ? Math.max(1, Math.round((new Date(r.finished_at) - new Date(r.started_at)) / 1000)) : 0;
+    const rows = [...r.sources].sort((x, y) => (y.status === "failed") - (x.status === "failed") || y.new - x.new || y.seen - x.seen);
+    return `<details class="card run" ${open ? "open" : ""}><summary><span class="dot ${r.status === "running" ? "" : bad.length ? "warn" : r.status === "failed" ? "bad" : "ok"}"></span>
+      <b>${esc(RUN_KINDS[r.kind] || r.kind)}</b><span class="muted">${fmtDate(r.started_at)}${mins ? `, took ${mins < 90 ? `${mins}s` : `${Math.round(mins / 60)} min`}` : ""}</span>
+      <span class="grow"></span><span>${r.status === "running" ? "Running" : `<b>${r.stats?.new ?? 0}</b> new, ${r.stats?.top_picks ?? 0} top picks`}</span>${bad.length ? `<span class="badge b-no">${bad.length} of ${r.sources.length} sources failed</span>` : ""}</summary>
+      ${r.stats?.ai_note ? `<p class="small muted">${esc(r.stats.ai_note)}</p>` : ""}
+      <table><thead><tr><th>Source</th><th class="right">New</th><th class="right">Fitting your search</th><th class="right">Older than 24 h</th><th>Note</th></tr></thead><tbody>
+      ${rows.map((x) => `<tr><td>${esc(sourceName(x.source))}</td><td class="right">${x.new || "–"}</td><td class="right">${x.seen || "–"}</td><td class="right">${notes[x.source]?.skipped_old || "–"}</td>
+        <td class="small">${x.status === "failed" ? `<span class="badge b-no">Failed</span> ${esc(x.error || "")}` : esc(notes[x.source]?.note || (x.status === "running" ? "Running" : ""))}</td></tr>`).join("")}</tbody></table></details>`;
+  };
+  $("#main").innerHTML = `${pageHead("Searches", "What each source returned, and anything that went wrong.", `<button class="primary" data-do="runNow">Run search now</button>`)}
+    ${searches.map((r, i) => card(r, i === 0)).join("") || empty("No searches yet", "Run one now. It takes about two minutes.", `<button class="primary" data-do="runNow">Run search now</button>`)}`;
 }
 
 // ---------------- Settings ----------------
@@ -667,55 +774,68 @@ settingsTabs.scoring = async (el) => {
 };
 
 // ---------------- drawer ----------------
+let cameFrom = null;
 function drawer(html) {
-  const d = $("#drawer");
+  const d = $("#drawer"), side = docked();
+  if (!d.classList.contains("open") && !side) cameFrom = document.activeElement;
   d.innerHTML = html;
-  d.classList.add("open"); $("#scrim").classList.add("on");
+  d.inert = false;
+  d.classList.add("open"); d.classList.toggle("docked", side); document.body.classList.toggle("has-dock", side);
+  $("#scrim").classList.toggle("on", !side);
   d.scrollTop = 0;
+  if (!side) $(".close", d)?.focus();
   return d;
 }
 const closeBtn = () => `<button class="icon ghost close" data-do="closeDrawer" aria-label="Close">${icon("x")}</button>`;
 function closeDrawer() {
-  $("#drawer").classList.remove("open"); $("#scrim").classList.remove("on");
+  const d = $("#drawer"), was = d.classList.contains("open");
+  d.classList.remove("open", "docked"); d.inert = true; document.body.classList.remove("has-dock"); $("#scrim").classList.remove("on");
+  if (was && cameFrom?.isConnected) cameFrom.focus();
+  cameFrom = null;
   if (/^#(job|app)\//.test(location.hash)) history.replaceState(null, "", "#" + (state.lastPage || "today"));
 }
+wide.addEventListener("change", closeDrawer);
 async function openJob(id) {
+  const ask = (state.askedJob = Symbol("job"));
   const j = await api(`/api/jobs/${id}`);
+  if (state.askedJob !== ask) return; // j, j, j: only the last one is shown
   const b = j.breakdown || {}, ex = j.explanation || {};
   const w = (state.weights ||= (await api("/api/settings")).settings.weights);
+  const facts = [["Posted", j.posted_at ? `${ago(j.posted_at)} <span class="muted">(${fmtDate(j.posted_at)})</span>` : "Not stated"], ["Type", esc(TYPES[j.employment_type] || "Not stated") + (j.term ? `, ${esc(j.term)}` : "")],
+    j.salary && j.salary !== "unknown" && ["Pay", esc(j.salary)], j.deadline && ["Closes", esc(j.deadline)], b.years_required != null && ["Experience asked", `${b.years_required}+ years`],
+    j.sponsorship && ["Sponsorship", esc(j.sponsorship)], ["Found on", (j.source_links || []).map((x) => (x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(sourceName(x.source))}</a>` : esc(sourceName(x.source)))).join(", ") || "Added by you"]].filter(Boolean);
   drawer(`<div class="dhead">${closeBtn()}
       <div style="display:flex;gap:14px;align-items:center">${scoreRing(j.relevance)}<div style="min-width:0"><h1>${esc(j.title)}</h1>
       <div class="muted small">${esc(j.company)} · ${esc((j.locations || []).join(" · ") || "Location not stated")}</div></div></div>
-      <div style="margin-top:8px">${badges(j)}</div>
+      <div style="margin-top:8px">${badges(j, true)}</div>
       <div class="actionbar">
-        ${j.stage ? `<span class="badge b-ok">In pipeline: ${esc(j.stage)}</span>` : `<button class="primary" data-do="act" data-a="${j.id}" data-b="save">Save to pipeline</button>`}
+        ${j.stage ? (j.application_id ? `<button data-do="openApp" data-a="${j.application_id}">Open in pipeline</button>` : "") : `<button class="primary" data-do="act" data-a="${j.id}" data-b="save">Save to pipeline</button>`}
         <a class="btn" href="${esc(j.apply_url)}" target="_blank" rel="noopener">Open posting ${icon("ext", 14)}</a>
         <button data-do="tailorFor" data-a="${j.id}">Tailor resume</button><button data-do="coverFor" data-a="${j.id}">Cover letter</button>
         <button data-do="prep" data-a="${j.id}">Prep</button>
         <button data-do="act" data-a="${j.id}" data-b="already-applied">Already applied</button>
-        <button class="danger" data-do="act" data-a="${j.id}" data-b="dismiss">Dismiss</button></div></div>
+        ${j.dismissed ? `<button data-do="act" data-a="${j.id}" data-b="restore">Put back</button>` : `<button class="danger" data-do="act" data-a="${j.id}" data-b="dismiss">Dismiss</button>`}</div></div>
     <div class="dbody">
-      ${ex.why_it_matches ? `<div class="card"><h3>Why it matches</h3>
-        <p><span class="verified">✔ verified</span> ${esc(ex.why_it_matches)}</p>
-        <p class="small"><span class="verified">✔</span> Relevant: ${esc((ex.relevant_skills || []).join(", "))}<br><span class="verified">✔</span> Missing: ${esc((ex.missing_required_skills || []).join(", ") || "none listed")}</p>
-        <p class="small"><span class="verified">✔</span> Education: ${esc(ex.education_fit)}<br><span class="verified">✔</span> Experience: ${esc(ex.experience_fit)}</p>
-        ${(ex.eligibility_concerns || []).length ? `<p class="small">Concerns: ${esc(ex.eligibility_concerns.join("; "))}</p>` : ""}
-        <p><span class="recommend">💡 Recommendation (${esc(ex.worth_applying)})</span> ${esc(ex.recommendation)}</p></div>` : ""}
-      <div class="card"><h3>Score breakdown</h3><div class="bars">
-        ${["skills", "role_fit", "experience", "education", "company", "track_boost"].map((k) => { const v = b[k] ?? 0, max = w[k] || 1; return `<span>${k.replace("_", " ")}</span><div class="bar"><div style="width:${Math.max(0, Math.min(100, (v / max) * 100))}%"></div></div><span class="right">${b[k] ?? "—"}/${max}</span>`; }).join("")}</div>
-        <div class="kv small" style="margin-top:12px"><span>Matched skills</span><span>${esc((b.matched_skills || []).join(", ") || "—")}</span>
-        <span>Missing skills</span><span>${esc((b.missing_skills || []).join(", ") || "—")}</span>
-        <span>Years asked</span><span>${b.years_required ?? "not stated"}</span><span>Notes</span><span>${esc((b.notes || []).join("; ") || "—")}</span></div></div>
-      <div class="card"><h3>Eligibility: <span class="badge b-${esc(j.eligibility)}">${ELIG[j.eligibility] || "?"}</span></h3><ul class="small">${(j.eligibility_reasons || []).map((r) => `<li>${esc(r)}</li>`).join("") || "<li>No concerns found</li>"}</ul></div>
-      <div class="card"><div class="kv small"><span>Posted</span><span>${fmtDate(j.posted_at)}</span><span>First seen</span><span>${fmtDate(j.first_seen_at)}</span>
-        <span>Deadline</span><span>${esc(j.deadline || "—")}</span><span>Pay</span><span>${esc(j.salary)}</span><span>Type</span><span>${esc(j.employment_type || "—")} ${esc(j.term || "")} · ${esc(TRACK[j.track])}</span>
-        <span>Sponsorship</span><span>${esc(j.sponsorship || "not stated")}</span><span>Sources</span><span>${(j.source_links || []).map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.source)}</a>`).join(" · ")}</span></div></div>
-      ${j.description ? `<h3>Description</h3><pre>${esc(j.description)}</pre>` : `<p class="small muted">Full description not captured by this source — open the posting.</p>`}</div>`);
+      <dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
+      ${(j.eligibility_reasons || []).length ? `<div class="banner ${j.eligibility === "no" ? "bad" : ""}" style="align-items:start"><div><b>${j.eligibility === "no" ? "Why you can't apply" : "Check before you apply"}</b><ul>${j.eligibility_reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div></div>` : ""}
+      ${ex.why_it_matches ? `<h2>Why it matches</h2><p>${esc(ex.why_it_matches)}</p>
+        <p class="small"><b>Education:</b> ${esc(ex.education_fit)}<br><b>Experience:</b> ${esc(ex.experience_fit)}</p>
+        ${(ex.eligibility_concerns || []).length ? `<p class="small"><b>Concerns:</b> ${esc(ex.eligibility_concerns.join("; "))}</p>` : ""}
+        <p><b class="recommend">Worth applying: ${esc(ex.worth_applying)}.</b> ${esc(ex.recommendation)}</p>` : ""}
+      ${(b.matched_skills || []).length || (b.missing_skills || []).length ? `<h2>Skills it asks for</h2><p class="skills">${(b.matched_skills || []).map((x) => `<span class="badge b-ok">${icon("check", 11)}${esc(x)}</span>`).join("")}${(b.missing_skills || []).map((x) => `<span class="badge">${esc(x)}<span class="sr-only"> (not in your profile)</span></span>`).join("")}</p><p class="tiny muted">Ticked skills are in your profile.</p>` : ""}
+      <h2>Description</h2>${j.description ? `<div class="desc">${esc(j.description)}</div>` : `<p class="muted">This source doesn't include the description. Open the posting to read it.</p>`}
+      <details class="card" style="margin-top:22px"><summary>How the ${Math.round(j.relevance ?? 0)} was scored</summary><div class="bars" style="margin-top:12px">
+        ${["skills", "role_fit", "experience", "education", "company", "track_boost"].map((k) => { const v = b[k] ?? 0, max = w[k] || 1; return `<span>${{ skills: "Skills", role_fit: "Role", experience: "Experience", education: "Education", company: "Company", track_boost: "Track" }[k]}</span><div class="bar"><div style="width:${Math.max(0, Math.min(100, (v / max) * 100))}%"></div></div><span class="right">${b[k] ?? "–"}/${max}</span>`; }).join("")}</div>
+        ${(b.notes || []).length ? `<p class="small muted">${esc(b.notes.join("; "))}</p>` : ""}</details></div>`);
 }
 async function act(id, what) {
   try {
+    const row = $(`#main .jrow[data-id="${id}"]`);
+    if (row && ["dismiss", "save", "restore"].includes(what)) { if (what !== "save" && !docked()) closeDrawer(); await quickAct(id, what, row, () => route(true)); return what === "save" && !docked() ? openJob(id) : undefined; }
+    const title = $("#drawer h1")?.textContent || "job";
     await api(`/api/jobs/${id}/${what}`, { method: "POST" });
-    toast(what === "dismiss" ? "Dismissed" : what === "save" ? "Saved to your pipeline" : "Marked as applied", "ok");
+    if (what === "dismiss") dismissed(id, title);
+    else toast(what === "restore" ? `Put back: ${title}` : what === "save" ? "Saved to your pipeline" : "Marked as applied", "ok");
     if (what === "dismiss") closeDrawer(); else openJob(id);
     refreshCounts(); route(true);
   } catch (e) { toast(e.message, "err"); }
@@ -753,7 +873,7 @@ async function refreshCounts() {
 }
 function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem("jr-theme", t); $("#themeBtn").innerHTML = icon(t === "dark" ? "sun" : "moon", 16); }
 
-const PAGES_META = { today: "Today", jobs: "Jobs", add: "Add / Import", pipeline: "Pipeline", studio: "Resume Studio", bank: "Bank editor", documents: "Documents", prep: "Interview prep", insights: "Insights", runs: "Runs", settings: "Settings", review: "Review document" };
+const PAGES_META = { today: "Today", jobs: "Jobs", add: "Add / Import", pipeline: "Pipeline", studio: "Resume Studio", bank: "Bank editor", documents: "Documents", prep: "Interview prep", insights: "Insights", runs: "Searches", settings: "Settings", review: "Review document" };
 function paletteItems(q) {
   const items = Object.entries(PAGES_META).filter(([k]) => k !== "review").map(([k, l]) => ({ label: `Go to ${l}`, hint: "page", run: () => (location.hash = "#" + k) }));
   items.push({ label: "Run search now", hint: "action", run: runNow }, { label: "Toggle dark mode", hint: "action", run: () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") },
@@ -790,21 +910,32 @@ document.addEventListener("keydown", (e) => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
   if (e.key === "Escape") { $("#palette").classList.remove("on"); closeDrawer(); $$(".modal").forEach((m) => m.remove()); $("#side").classList.remove("open"); return; }
-  if (typing || e.metaKey || e.ctrlKey || e.altKey || $("#drawer").classList.contains("open")) return;
-  if (e.key === "/") { e.preventDefault(); $("#gsearch").focus(); return; }
+  const open = $("#drawer").classList.contains("open");
+  if (typing || e.metaKey || e.ctrlKey || e.altKey || $(".modal") || (open && !docked())) return;
+  if (e.key === "/") { e.preventDefault(); ($("#fQ") || $("#gsearch")).focus(); return; }
+  if (e.key === "?") { shortcuts(); return; }
+  if (e.key === "u") { undoDismiss().catch((err) => toast(err.message, "err")); return; }
   const rows = $$("#main .jrow");
   if (!rows.length) return;
-  if (e.key === "j" || e.key === "k") {
-    state.kIdx = Math.max(0, Math.min(rows.length - 1, state.kIdx + (e.key === "j" ? 1 : -1)));
-    rows.forEach((r, i) => r.classList.toggle("kfocus", i === state.kIdx)); rows[state.kIdx].scrollIntoView({ block: "nearest" });
+  if (["j", "k", "ArrowDown", "ArrowUp"].includes(e.key)) {
+    if (e.key.startsWith("Arrow")) { if (!document.activeElement?.closest?.(".jlist")) return; e.preventDefault(); }
+    const next = focusRow(state.kIdx + (e.key === "j" || e.key === "ArrowDown" ? 1 : -1));
+    next?.focus({ preventScroll: true });
+    if (docked()) { clearTimeout(state.peek); state.peek = setTimeout(() => openJob(+next.dataset.id).catch(() => {}), 120); }
+    return;
   }
-  const cur = rows[state.kIdx];
+  const cur = document.activeElement?.closest?.(".jrow") || rows[state.kIdx];
   if (!cur) return;
   if (e.key === "s") cur.querySelector('[data-act="save"]')?.click();
-  if (e.key === "d") { cur.querySelector('[data-act="dismiss"]')?.click(); state.kIdx = Math.max(-1, state.kIdx - 1); }
+  if (e.key === "d") cur.querySelector('[data-act="dismiss"]')?.click();
   if (e.key === "o") window.open(cur.querySelector('[data-act="open"]').href, "_blank", "noopener");
-  if (e.key === "Enter") openJob(+cur.dataset.id);
+  if ((e.key === "Enter" || e.key === " ") && document.activeElement === cur) { e.preventDefault(); pick(cur); }
 });
+function shortcuts() {
+  const keys = [["J", "Next job"], ["K", "Previous job"], ["S", "Save to pipeline"], ["D", "Dismiss"], ["U", "Undo the last dismissal"], ["O", "Open the posting"], ["/", "Search"], ["⌘K", "Go anywhere"], ["Esc", "Close"]];
+  const m = modal(`<h2>Keyboard shortcuts</h2><div class="keys">${keys.map(([k, l]) => `<span class="kbd">${k}</span><span>${l}</span>`).join("")}</div><div class="actionbar" style="justify-content:flex-end"><button class="primary">Close</button></div>`);
+  $("button", m).onclick = () => m.remove(); $("button", m).focus();
+}
 
 // ---------------- routing ----------------
 const pages = { today: pageToday, jobs: pageJobs, pipeline: pagePipeline, add: pageAdd, runs: pageRuns, settings: pageSettings };
@@ -820,6 +951,8 @@ async function route(soft = false) {
   $("#crumb").textContent = PAGES_META[p] || "Today";
   document.title = `${PAGES_META[p] || "Today"} · Job Radar`;
   $("#side").classList.remove("open");
+  $$("#dock a").forEach((a) => { a.toggleAttribute("aria-current", a.dataset.page === p); });
+  if (!soft && $("#drawer").classList.contains("docked")) closeDrawer();
   if (!soft) { $("#main").innerHTML = skeleton(); state.kIdx = -1; }
   try { await (pages[p] || pageToday)(); }
   catch (e) { $("#main").innerHTML = `<div class="banner bad">Couldn't load this page: ${esc(e.message)}</div>`; }
@@ -827,7 +960,8 @@ async function route(soft = false) {
 window.addEventListener("hashchange", () => route());
 
 // ---------------- boot ----------------
-$$("#side a.nav").forEach((a) => a.insertAdjacentHTML("afterbegin", icon(a.dataset.icon)));
+$$("#side a.nav, #dock a").forEach((a) => a.insertAdjacentHTML("afterbegin", icon(a.dataset.icon)));
+$("#drawer").inert = true;
 $("#hamb").innerHTML = icon("menu"); $("#searchIc").innerHTML = icon("search", 15); $("#logoutBtn").innerHTML = icon("logout", 16);
 setTheme(document.documentElement.dataset.theme || "light");
 $("#themeBtn").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");

@@ -5,9 +5,12 @@ import os
 import re
 from pathlib import Path
 
+from .directory import Directory
 from .employer_boards import EmployerBoard
 from .jobright_github import LISTS as JOBRIGHT_LISTS
 from .jobright_github import JobrightList
+from .lists import TABLES, Coawp, TableList, TorontoRadar
+from .open_boards import OPEN_BOARDS
 from .public_sheet import LAYOUTS, PublicSheet
 from .simplify_json import SimplifyListings
 from .theirstack import TheirStack, TheirStackLinkedIn
@@ -41,4 +44,6 @@ def build_adapters(settings: dict | None = None):
         SimplifyListings("SimplifyJobs/New-Grad-Positions", "dev", "fulltime"),
         SimplifyListings("SimplifyJobs/Summer2027-Internships", "dev", "internship"),
         SimplifyListings("vanshb03/New-Grad-2027", "dev", "fulltime"),
+        SimplifyListings("vanshb03/Summer2027-Internships", "dev", "internship"),
+        Coawp(), TorontoRadar(), *[TableList(*x) for x in TABLES], *[b() for b in OPEN_BOARDS], Directory(),
     ] + ([JobrightList(*x) for x in JOBRIGHT_LISTS] if settings.get("jobright_lists", True) else []) + [TheirStackLinkedIn(), TheirStack()]

@@ -59,8 +59,8 @@ Five guided steps: create the bot, invite it, pick channels (**Find my channels*
 owner's Discord account can use the buttons, and every click is in the audit log.
 
 ## Features
-- **Jobs**: GitHub lists, shared Google Sheets (list yours in `app/local.json` or `JR_SHEETS`), TheirStack, public employer boards (Wealthsimple, Cohere, KOHO, Questrade; add more
-  in Settings), CSV import and quick add. A baseline is taken first, then only new jobs show. Jobs are deduplicated and checked for
+- **Jobs**: every search checks about 40 free sources side by side, then TheirStack if you have a key (see [Where the jobs come from](#where-the-jobs-come-from)).
+  Add your own shared Google Sheets in `app/local.json` or `JR_SHEETS`, employer boards in Settings, a CSV, or one job at a time. A baseline is taken first, then only new jobs show. Jobs are deduplicated and checked for
   eligibility, then scored into Top picks, which are sent to Discord. Keyboard shortcuts: `j`/`k` move, `s` save, `d` dismiss,
   `o` open, `/` search, `⌘K` command palette.
 - **Pipeline**: board (drag cards between stages), table, calendar, by company and by status views. The application detail has interviews,
@@ -69,6 +69,22 @@ owner's Discord account can use the buttons, and every click is in the audit log
   reject. Tailoring uses approved bullets only. AI rewrites must pass a claim checker and your approval. The output uses your own LaTeX
   template and is checked: one page, fill, text layer and your check_resume.py. Then you review a diff, and the version is frozen.
 - **Prep**, **Insights**, **Documents**, **Export / Delete everything**, **Data inventory**. The UI has light and dark modes and works on a phone.
+
+## Where the jobs come from
+Only public APIs, feeds and openly published lists. Nothing is read from behind a login or a bot check.
+
+| Source | What it adds |
+|---|---|
+| Employer directory | About 2,300 employers' own boards on Greenhouse, Lever, Ashby, SmartRecruiters, Workable and Recruitee. Canadian ones are checked first, the rest take turns, and employers found in new job links are added. `python scripts/update_directory.py` refreshes it |
+| Job lists on GitHub | [Simplify](https://github.com/SimplifyJobs), [vanshb03](https://github.com/vanshb03), [Jobright](https://github.com/jobright-ai), [Zapply](https://github.com/zapplyjobs), [speedyapply](https://github.com/speedyapply), [negarprh](https://github.com/negarprh/Canadian-Tech-Internships-2027), [Bobwillrule](https://github.com/Bobwillrule/Canadian-Internship-List), [Toronto internship radar](https://github.com/krishi-shah/Toronto-AI-ML-internship-radar) |
+| [Job Bank](https://www.jobbank.gc.ca) | Government of Canada postings |
+| [coawp.com](https://coawp.com) | Canadian internships, used under CC BY 4.0 |
+| [Himalayas](https://himalayas.app), [Jobicy](https://jobicy.com), [Remote OK](https://remoteok.com) | Remote roles open to people in Canada |
+| [Adzuna](https://developer.adzuna.com) | Off until you add your own free keys in Settings |
+| TheirStack | Paid per job, off until you add a key. Includes jobs posted on LinkedIn |
+
+**Not covered:** employers on Workday, Oracle, iCIMS, ADP and UKG have no open jobs API, so their roles appear only when a list, Adzuna or
+TheirStack carries them. LinkedIn and Indeed ban automated reading.
 
 ## Growing past one person
 - Each account has its own jobs, keys, resumes and settings. Sign-up is by invite code until the owner opens it (Settings → Accounts).

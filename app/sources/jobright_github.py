@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from .. import secrets
+from .. import scoring, secrets
 from ..geo import is_canada
 from .base import RawJob, SourceAdapter, SourceError
 
@@ -22,6 +22,14 @@ LISTS = [
     ("jobright-ai/2026-Data-Analysis-New-Grad", "fulltime", "Data Analyst"),
     ("jobright-ai/2026-Software-Engineer-Internship", "internship", "Software Engineering"),
     ("jobright-ai/2026-Data-Analysis-Internship", "internship", "Data Analyst"),
+    ("jobright-ai/2026-Engineering-New-Grad", "fulltime", "Engineering"),
+    ("jobright-ai/2026-Engineer-Internship", "internship", "Engineering"),
+    ("jobright-ai/2026-Business-Analyst-New-Grad", "fulltime", "Business Analyst"),
+    ("jobright-ai/2026-Business-Analyst-Internship", "internship", "Business Analyst"),
+    ("jobright-ai/2026-Consultant-New-Grad", "fulltime", "Consulting"),
+    ("jobright-ai/2026-Consultant-Internship", "internship", "Consulting"),
+    ("jobright-ai/2026-Product-Management-New-Grad", "fulltime", "Product Management"),
+    ("jobright-ai/2026-Product-Management-Internship", "internship", "Product Management"),
 ]
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
@@ -75,6 +83,7 @@ def parse_readme(md: str, today: datetime) -> list[dict]:
 
 class JobrightList(SourceAdapter):
     kind = "github_md"
+    parallel = True
 
     def __init__(self, repo: str, employment_type: str, label: str):
         self.repo, self.employment_type, self.label = repo, employment_type, label
@@ -96,6 +105,9 @@ class JobrightList(SourceAdapter):
             raise SourceError(f"{self.repo}: table not found (the README format may have changed)")
         out = []
         for x in rows:
+            # These lists give a title and no description, so one whose title says no can never pass: don't store it.
+            if settings.get("entry_level_only", True) and not scoring.job_level({"title": x["title"], "employment_type": self.employment_type}, None)[0]:
+                continue
             loc = x["location"]
             remote = x["work_model"].lower() == "remote"
             canada = is_canada(loc)

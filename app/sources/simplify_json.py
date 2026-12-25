@@ -15,6 +15,7 @@ ATS_HOSTS = ("myworkdayjobs.com", "greenhouse.io", "lever.co", "ashbyhq.com", "w
 
 class SimplifyListings(SourceAdapter):
     kind = "github_json"
+    parallel = True
 
     def __init__(self, repo: str, branch: str, employment_type: str):
         self.repo, self.branch, self.employment_type = repo, branch, employment_type

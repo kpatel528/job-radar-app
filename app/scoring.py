@@ -36,7 +36,11 @@ JUNIOR = r"research (assistant|intern)|new ?grad|graduate|entry|junior|\bjr\b|in
 # ---- level gate: ONLY internships, co-ops and new-grad roles get through (no junior / level 1 / entry-level) ----
 STRONG_ENTRY = (r"\bintern(ship)?s?\b|\bco-?op\b|\bnew[- ]?grad(uate)?s?\b|\brecent (college |university )?grad(uate)?s?\b|"
                 r"\buniversity grad(uate)?s?\b|\bgraduate (program|programme|scheme)\b|\bclass of 20\d\d\b|\bstudent\b|"
-                r"\b(summer|fall|winter|spring) 20\d\d\b")
+                r"\b(summer|fall|winter|spring) 20\d\d\b|"
+                # "Software Engineer Graduate (Search) - 2027 Start", "Graduate Data Analyst"
+                r"\b(engineer|developer|analyst|scientist|researcher|consultant) graduate\b|"
+                r"\bgraduate ((software|data|quantitative|quant|business|systems|research|machine learning|risk|trading|technology) )?"
+                r"(engineer|developer|analyst|scientist|researcher|consultant|trader)\b|\bgraduate\b.{0,80}\b20\d\d start\b")
 # Level words that are NOT new grad / intern. Any of these in the title fails the job, even from a new-grad list.
 WEAK_ENTRY = (r"\bentry[- ]level\b|\bjunior\b|\bjr\.?(?=\s|$)|\bearly[- ]career\b|\bassociate\b|\bapprentice(ship)?\b|"
               r"\btrainee\b|\b(i|1)\s*$|\b(i|1)\s*[,(\-–|/]|\blevel (i|1)\b|\bl1\b|\bp1\b|\bie?1\b")
@@ -46,6 +50,11 @@ NOT_ENTRY = (r"\b(senior|sr\.?|staff|principal|lead|leader|manager|director|head
 RESEARCH_ENTRY = r"\bresearch (assistant|intern|internship|trainee)s?\b|\bundergraduate research\b|\bsummer research (student|award)\b"
 DESC_ENTRY = (r"new[- ]?grad|recent(ly)? (graduate|grad)|graduating (in|between|by)|class of 20\d\d|"
               r"campus (hire|recruit)|university (graduate|grad) (program|role|position)")
+
+
+def maybe_entry(title: str) -> bool:
+    """False when the title alone rules a job out (senior, junior, level II...), so its description needn't be fetched."""
+    return _has(STRONG_ENTRY, title) or not (_has(NOT_ENTRY, title) or _has(WEAK_ENTRY, title))
 
 
 def job_level(job: dict, yrs: int | None) -> tuple[bool, str]:

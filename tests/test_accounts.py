@@ -218,3 +218,29 @@ def test_short_title_words_match_whole_words_and_research_is_kept():
         return prefs.matches(RawJob(source_key="x", source_job_id="1", company="C", title=title, locations=["Toronto, ON"]), w)
     assert ok("AI Intern") and ok("IT Support Co-op") and ok("Statistical Modelling Intern") and ok("Research Assistant")
     assert not ok("Aircraft Maintenance Intern") and not ok("Italian Kitchen Intern") and not ok("Civil Engineering Intern")
+
+
+def test_job_counts_undo_and_company_search_stay_within_an_account(site):
+    c, _ = _signup(site, "counts@example.com")
+    me = c.get("/api/me").json()
+    with db.session_scope() as s:
+        uid = s.execute(select(User.id).where(User.email == "counts@example.com")).scalar()
+    assert me and uid != 1
+    run_pipeline("manual", adapters=[Fake()], use_ai=False)  # the owner's job
+    assert c.get("/api/jobs?tab=all").json()["counts"]["all"] == 0  # another account's jobs aren't even counted
+    token = tenancy.set_current(uid)
+    try:
+        run_pipeline("manual", adapters=[Fake()], use_ai=False)
+    finally:
+        tenancy.reset(token)
+    r = c.get("/api/jobs?tab=all&q=shopif&sort=newest").json()
+    assert len(r["jobs"]) == 1 and r["counts"]["all"] == 1  # found by the company's name
+    jid = r["jobs"][0]["id"]
+    assert c.post(f"/api/jobs/{jid}/dismiss", headers=H).status_code == 200
+    r = c.get("/api/jobs?tab=dismissed").json()
+    assert [j["id"] for j in r["jobs"]] == [jid] and r["counts"]["all"] == 0
+    assert c.post(f"/api/jobs/{jid}/restore", headers=H).status_code == 200
+    assert c.get("/api/jobs?tab=all").json()["counts"]["dismissed"] == 0
+    with db.session_scope() as s:
+        theirs = s.execute(select(Job.id)).scalar()
+    assert theirs != jid and c.post(f"/api/jobs/{theirs}/restore", headers=H).status_code == 404
