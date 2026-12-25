@@ -32,8 +32,9 @@ array booktabs ragged2e setspace microtype parskip multicol textcomp charter hel
 RESERVED = re.compile(r"input|include|import|read|write|open|close|file|csname|catcode|code$|scan|special|pic|graphic|movie|font|primitive|expl|direct|lua|shell|"
                       r"immediate|expand|afterassign|aftergroup|token|let|def$|def[^a]|begin|end|use|require|load|class|listing|verbatim|every|output|show|mark|name|cs$|"
                       r"nameuse|string|meaning|detokenize|jobname|usebox|loop|repeat|uccode|lccode|char", re.I)
-_PKG = re.compile(r"\\usepackage\s*(?:\[[^\]]*\])?\s*\{([A-Za-z0-9,\-\s]+)\}")
-_CLASS = re.compile(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{\s*(article|extarticle)\s*\}")
+# Every repeat has an upper limit, so a crafted file can't make the check slow.
+_PKG = re.compile(r"\\usepackage\s{0,9}(?:\[[^\]\\]{0,300}\]\s{0,9})?\{([A-Za-z0-9,\-\s]{1,300})\}")
+_CLASS = re.compile(r"\\documentclass\s{0,9}(?:\[[^\]\\]{0,300}\]\s{0,9})?\{\s{0,9}(article|extarticle)\s{0,9}\}")
 _TOKEN = re.compile(r"\\(?:([A-Za-z@]+)|(.))", re.S)
 
 
@@ -51,9 +52,9 @@ def problem(tex: str) -> str | None:
         for p in group.split(","):
             if p.strip() and p.strip() not in PACKAGES:
                 return f"the package {p.strip()}"
-    commands = {n for n in re.findall(r"\\newcommand\*?\s*\{?\s*\\([A-Za-z]+)", tex) if not RESERVED.search(n)}
-    envs = {n for n in re.findall(r"\\newenvironment\s*\{([A-Za-z]+)\}", tex) if not RESERVED.search(n)}
-    for n in re.findall(r"\\(?:begin|end)(?![A-Za-z@])(?:\s*\{([A-Za-z]+\*?)\})?", tex):
+    commands = {n for n in re.findall(r"\\newcommand\*?\s{0,9}(?:\{\s{0,9})?\\([A-Za-z]+)", tex) if not RESERVED.search(n)}
+    envs = {n for n in re.findall(r"\\newenvironment\s{0,9}\{([A-Za-z]+)\}", tex) if not RESERVED.search(n)}
+    for n in re.findall(r"\\(?:begin|end)(?![A-Za-z@])(?:\s{0,9}\{([A-Za-z]+\*?)\})?", tex):
         if n not in ENVS and n not in envs:
             return f"\\begin{{{n}}}" if n else "this use of \\begin"
     for word, _ in _TOKEN.findall(tex):

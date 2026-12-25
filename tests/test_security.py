@@ -262,3 +262,15 @@ def test_missing_rows_are_404_and_file_names_cannot_add_headers(site):  # noqa: 
         assert c.delete(f"/api/interviews/{n}", headers=H).status_code == 404
     d = _disposition("inline", 'x"\r\nSet-Cookie: a=b; é.pdf')
     assert "\r" not in d and "\n" not in d and d.count('"') == 2 and d.isascii()
+
+
+def test_the_latex_check_stays_fast_on_a_crafted_file():
+    import time
+
+    from app import texguard
+    t = time.perf_counter()
+    for bit in ("\\usepackage[", "\\documentclass[", "\\usepackage{a "):
+        assert texguard.problem(bit * (300_000 // len(bit)))
+    for bit in ("\\usepackage", "\\newcommand", "\\begin"):
+        texguard.problem(bit + " " * 100_000)
+    assert time.perf_counter() - t < 5
