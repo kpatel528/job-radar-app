@@ -225,7 +225,12 @@ const TYPES = { internship: "Internship", fulltime: "Full-time", parttime: "Part
 const initials = (n) => esc((n || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase());
 // How long a posting has been up decides what to read first, so the "Newest" order groups by it.
 const AGES = [[6, "Last 6 hours"], [24, "Last 24 hours"], [72, "Last 3 days"], [168, "This week"], [Infinity, "Older"]];
-const ageOf = (j) => { const h = (Date.now() - new Date(j.posted_at || j.first_seen_at)) / 36e5; return AGES.find(([n]) => h <= n)[1]; };
+// Many sites give a date and no time, which arrives as midnight UTC. It counts as the end of that day, the same rule the "posted" filter uses.
+const dateOnly = (iso) => /T00:00:00(\.0+)?(Z|\+00:00)$/.test(iso || "");
+const hoursUp = (j) => { const t = j.posted_at || j.first_seen_at, h = (Date.now() - new Date(t)) / 36e5; return dateOnly(t) ? Math.max(6.01, h - 24) : h; }; // its hour isn't known, so never "Last 6 hours"
+const dayOf = (iso) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "UTC", month: "short", day: "numeric" });
+const upText = (iso) => (dateOnly(iso) ? dayOf(iso) : ago(iso)), upFull = (iso) => (dateOnly(iso) ? dayOf(iso) : fmtDate(iso));
+const ageAt = (j) => { const h = hoursUp(j); return AGES.findIndex(([n]) => h <= n); };
 function jobRow(j, i) {
   const where = (j.locations || []).slice(0, 2).join(" or ") + ((j.locations || []).length > 2 ? ` and ${j.locations.length - 2} more` : ""), b = badges(j);
   return `<div class="jrow" data-id="${j.id}" data-i="${i}" tabindex="0" role="button" aria-label="${esc(`${j.title}, ${j.company}`)}">
@@ -236,7 +241,7 @@ function jobRow(j, i) {
         <div class="m2"><span>${esc(TYPES[j.employment_type] || "Type not stated")}${j.term ? `, ${esc(j.term)}` : ""}</span>${b}</div>
       </div>
       <div class="side-r">
-        <time class="when${(Date.now() - new Date(j.posted_at || 0)) < 864e5 ? " fresh" : ""}" title="${j.posted_at ? "Posted" : "First seen"} ${esc(fmtDate(j.posted_at || j.first_seen_at))}">${ago(j.posted_at || j.first_seen_at)}</time>
+        <time class="when${j.posted_at && hoursUp(j) <= 24 ? " fresh" : ""}" title="${j.posted_at ? "Posted" : "First seen"} ${esc(upFull(j.posted_at || j.first_seen_at))}">${upText(j.posted_at || j.first_seen_at)}</time>
         <div class="acts">
           ${j.dismissed ? `<button class="sm" data-act="restore">Put back</button>` : `${j.stage ? "" : `<button class="sm primary" data-act="save" title="Save (S)">Save</button>`}
           <button class="sm" data-act="dismiss" title="Dismiss (D)">Dismiss</button>`}
@@ -248,8 +253,9 @@ function jobRow(j, i) {
 function jobList(jobs, emptyHtml, grouped = false) {
   if (!jobs.length) return emptyHtml || empty("No jobs here yet", "New matches appear after each search run.", `<button class="primary" data-do="runNow">Run search now</button>`);
   let last = "";
+  if (grouped) jobs = [...jobs].sort((a, b) => ageAt(a) - ageAt(b)); // keeps the order inside each group
   return `<div class="jlist" id="jlist">${jobs.map((j, i) => {
-    const g = grouped ? ageOf(j) : "", head = g && g !== last ? `<h2 class="jgroup">${g}</h2>` : "";
+    const g = grouped ? AGES[ageAt(j)][1] : "", head = g && g !== last ? `<h2 class="jgroup">${g}</h2>` : "";
     last = g;
     return head + jobRow(j, i);
   }).join("")}</div>`;
@@ -801,7 +807,7 @@ async function openJob(id) {
   if (state.askedJob !== ask) return; // j, j, j: only the last one is shown
   const b = j.breakdown || {}, ex = j.explanation || {};
   const w = (state.weights ||= (await api("/api/settings")).settings.weights);
-  const facts = [["Posted", j.posted_at ? `${ago(j.posted_at)} <span class="muted">(${fmtDate(j.posted_at)})</span>` : "Not stated"], ["Type", esc(TYPES[j.employment_type] || "Not stated") + (j.term ? `, ${esc(j.term)}` : "")],
+  const facts = [["Posted", j.posted_at ? (dateOnly(j.posted_at) ? dayOf(j.posted_at) : `${ago(j.posted_at)} <span class="muted">(${fmtDate(j.posted_at)})</span>`) : "Not stated"], ["Type", esc(TYPES[j.employment_type] || "Not stated") + (j.term ? `, ${esc(j.term)}` : "")],
     j.salary && j.salary !== "unknown" && ["Pay", esc(j.salary)], j.deadline && ["Closes", esc(j.deadline)], b.years_required != null && ["Experience asked", `${b.years_required}+ years`],
     j.sponsorship && ["Sponsorship", esc(j.sponsorship)], ["Found on", (j.source_links || []).map((x) => (x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(sourceName(x.source))}</a>` : esc(sourceName(x.source)))).join(", ") || "Added by you"]].filter(Boolean);
   drawer(`<div class="dhead">${closeBtn()}

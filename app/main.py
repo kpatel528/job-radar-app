@@ -258,7 +258,10 @@ def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new
             if kind:
                 w.append(Job.employment_type == kind)
             if posted_days > 0:  # "posted in the last N days" (jobs without a posted date are left out)
-                w.append(Job.posted_at >= datetime.now(timezone.utc) - timedelta(days=posted_days))
+                since = datetime.now(timezone.utc) - timedelta(days=posted_days)
+                # A date with no time is stored as midnight UTC and counts as the end of that day, as in pipeline.fresh_enough.
+                # So one earlier moment also passes: the midnight that starts the day the window opens in.
+                w.append(or_(Job.posted_at >= since, Job.posted_at == since.replace(hour=0, minute=0, second=0, microsecond=0)))
             if elig:
                 w.append(Job.eligibility == elig)
             elif not ineligible and t not in ("top", "dismissed"):
