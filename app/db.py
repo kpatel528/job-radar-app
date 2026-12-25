@@ -49,6 +49,8 @@ def init(url: str | None = None):
         tenancy,
     )
 
+    if engine is not None:
+        engine.dispose()  # close the old pool's connections; Postgres allows only so many
     engine = make_engine(url)
     want = _fingerprint(engine)
     if _have_fingerprint(engine) != want:  # a new or older database; otherwise skip about 30 catalogue queries per cold start
