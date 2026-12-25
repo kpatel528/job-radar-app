@@ -1,0 +1,40 @@
+# Personal data never goes into the deployment bundle (it is migrated into your own database instead)
+PROFILE.yaml
+BUILD_SPEC.md
+data/
+documents/
+content_bank/
+exports/
+templates/
+.env*
+# Mac-only / dev
+.venv/
+tests/
+scripts/
+run.sh
+requirements-mac.txt
+requirements.lock
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+# Only the Linux Tectonic build is uploaded
+vendor/tectonic/mac/
+# Infrastructure, CI and the analytics warehouse are not part of the web app bundle
+analytics/
+k8s/
+infra/
+deploy/
+docs/
+.github/
+Dockerfile
+docker-compose.yml
+.dockerignore
+requirements-dev.txt
+# tool config only; Vercel must keep installing from requirements.txt
+pyproject.toml
+.ruff_cache/
+.coverage
+coverage.xml
+.claude/
+macos/

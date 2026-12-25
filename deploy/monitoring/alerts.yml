@@ -1,0 +1,33 @@
+groups:
+  - name: job-radar
+    rules:
+      - alert: JobRadarDown
+        expr: up{job="job-radar"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Job Radar is not answering /metrics"}
+      - alert: DatabaseDown
+        expr: jobradar_database_up == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "Job Radar can't reach its database"}
+      - alert: NoSuccessfulSearch
+        expr: time() - jobradar_last_successful_run_timestamp_seconds > 6 * 3600
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "No successful job search in the last 6 hours"}
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(jobradar_http_requests_total{status=~"5.."}[10m]))
+            / clamp_min(sum(rate(jobradar_http_requests_total[10m])), 1e-9) > 0.05
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "More than 5% of requests are failing"}
+      - alert: AIErrors
+        expr: jobradar_ai_errors_24h > 5
+        labels: {severity: warning}
+        annotations: {summary: "More than 5 AI calls failed in the last day"}
+      - alert: AISpendHigh
+        expr: sum(jobradar_spend_month_usd{category="ai"}) > 30
+        labels: {severity: warning}
+        annotations: {summary: "AI spend this month passed $30"}

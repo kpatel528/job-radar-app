@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>Job Radar · Sign in</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css?v=16">
+<script src="/static/theme.js?v=1"></script>
+<style>body{display:grid;place-items:center;min-height:100vh}.box{width:min(380px,92vw)}.box .logo{width:40px;height:40px;border-radius:11px;margin-bottom:14px}</style>
+</head>
+<body>
+<main>
+<form class="card box" id="f">
+  <img class="logo" src="/static/favicon.svg" alt="">
+  <h1 id="ttl">Sign in to Job Radar</h1>
+  <p class="muted small" id="sub">Your private intern and new-grad job search.</p>
+  <label class="field" style="margin:16px 0 12px"><span>Email <span class="muted">(leave empty if you're the site owner)</span></span><input type="email" id="em" autocomplete="username"></label>
+  <label class="field" style="margin:0 0 12px"><span>Password</span><input type="password" id="pw" autocomplete="current-password" autofocus required minlength="1"></label>
+  <label class="field" id="invWrap" style="margin:0 0 12px" hidden><span>Invite code</span><input type="text" id="inv" autocomplete="off" spellcheck="false"></label>
+  <button class="primary block" type="submit" id="go">Sign in</button>
+  <p class="small" style="margin:12px 0 0" id="swWrap" hidden><a href="#" id="sw">New here? Create an account</a></p>
+  <p id="err" class="small" role="alert" aria-live="assertive" style="color:var(--bad);min-height:1.5em;margin:10px 0 0"></p>
+</form>
+</main>
+<script src="/static/login.js?v=1"></script>
+</body>
+</html>

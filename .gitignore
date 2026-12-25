@@ -1,0 +1,43 @@
+# personal / sensitive data — never commit
+PROFILE.yaml
+data/
+*.db
+*.db-*
+documents/
+content_bank/
+.env*
+# tooling
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+exports/
+.vercel/
+.env.cloud
+.vercel
+
+# Tectonic binaries + LaTeX cache (~120 MB): re-create with scripts/fetch_tectonic.sh
+vendor/tectonic/
+
+
+# example env for docker compose (no secrets in it)
+!.env.docker.example
+# local tool output
+.coverage
+coverage.xml
+analytics/target/
+analytics/logs/
+analytics/*.duckdb
+analytics/.venv/
+infra/terraform/.terraform/
+infra/terraform/*.tfstate*
+infra/terraform/*.tfvars
+node_modules/
+
+# links to other people's job sheets (see app/sources/registry.py)
+app/local.json
+
+# personal build notes (name, machine) - kept local
+BUILD_SPEC.md
+.claude/

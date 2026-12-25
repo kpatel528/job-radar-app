@@ -1,0 +1,81 @@
+version: 2
+
+models:
+  - name: dim_date
+    description: Calendar dimension (2025-2028).
+    columns:
+      - name: date_key
+        data_tests: [unique, not_null]
+
+  - name: dim_company
+    description: Company dimension. Contract-enforced so downstream joins can rely on its shape.
+    columns:
+      - name: company_key
+        data_type: integer
+        constraints: [{type: not_null}]
+        data_tests: [unique]
+      - name: company_name
+        data_type: varchar
+      - name: industry
+        data_type: varchar
+      - name: is_watchlist
+        data_type: boolean
+
+  - name: dim_source
+    description: Job sources (GitHub lists, ATS boards, CSV imports).
+    columns:
+      - name: source_sk
+        data_tests: [unique, not_null]
+      - name: source_key
+        data_tests: [unique, not_null]
+
+  - name: fct_job_postings
+    description: One row per posting with its first source, eligibility and whether it was applied to.
+    columns:
+      - name: job_id
+        data_tests: [unique, not_null]
+      - name: company_key
+        data_tests:
+          - relationships: {arguments: {to: ref('dim_company'), field: company_key}}
+      - name: first_source_sk
+        data_tests:
+          - relationships: {arguments: {to: ref('dim_source'), field: source_sk}}
+      - name: first_seen_date_key
+        data_tests:
+          - not_null
+          - relationships: {arguments: {to: ref('dim_date'), field: date_key}}
+
+  - name: bridge_job_skill
+    description: Skills each posting asks for (job x skill).
+    data_tests:
+      - unique_combination:
+          arguments: {columns: [job_id, skill]}
+    columns:
+      - name: job_id
+        data_tests:
+          - relationships: {arguments: {to: ref('fct_job_postings'), field: job_id}}
+
+  - name: fct_source_runs
+    columns:
+      - name: source_run_id
+        data_tests: [unique, not_null]
+      - name: source_sk
+        data_tests:
+          - relationships: {arguments: {to: ref('dim_source'), field: source_sk}}
+
+  - name: fct_applications
+    columns:
+      - name: application_id
+        data_tests: [unique, not_null]
+      - name: job_id
+        data_tests:
+          - relationships: {arguments: {to: ref('fct_job_postings'), field: job_id}}
+      - name: days_to_first_response
+        data_tests: [non_negative]
+
+  - name: fct_llm_calls
+    columns:
+      - name: call_id
+        data_tests: [unique, not_null]
+      - name: cost_usd
+        data_tests: [non_negative]

@@ -1,0 +1,25 @@
+#!/bin/zsh
+# Start Job Radar automatically at login (LaunchAgent). Undo with: scripts/install_login_item.sh --remove
+set -e
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+PLIST="$HOME/Library/LaunchAgents/com.jobradar.app.plist"
+if [[ "$1" == "--remove" ]]; then
+  launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true; rm -f "$PLIST"; echo "Removed login item."; exit 0
+fi
+mkdir -p "$DIR/data"
+cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.jobradar.app</string>
+  <key>ProgramArguments</key><array><string>$DIR/run.sh</string></array>
+  <key>WorkingDirectory</key><string>$DIR</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>StandardOutPath</key><string>$DIR/data/server.log</string>
+  <key>StandardErrorPath</key><string>$DIR/data/server.log</string>
+</dict></plist>
+PL
+launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
+echo "Job Radar will now start at login: http://127.0.0.1:8765"

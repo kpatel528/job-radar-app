@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Placeholder token used only inside the throwaway CI cluster"
+regexTarget = "line"
+regexes = ['''Bearer ci-cron-secret''']

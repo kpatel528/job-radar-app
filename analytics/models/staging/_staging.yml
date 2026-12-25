@@ -1,0 +1,83 @@
+version: 2
+
+models:
+  - name: stg_companies
+    description: One row per company.
+    columns:
+      - name: company_id
+        data_tests: [unique, not_null]
+  - name: stg_jobs
+    description: One row per job posting, typed and normalized (role family, employment type, location, skills).
+    columns:
+      - name: job_id
+        data_tests: [unique, not_null]
+      - name: company_id
+        data_tests:
+          - not_null
+          - relationships: {arguments: {to: ref('stg_companies'), field: company_id}}
+      - name: role_family
+        data_tests:
+          - accepted_values: {arguments: {values: [software, data, devops_cloud, ml_ai, security, hardware, product, it_support, other]}}
+      - name: eligibility
+        data_tests:
+          - accepted_values: {arguments: {values: [ok, unclear, 'no']}}
+      - name: status
+        data_tests:
+          - accepted_values: {arguments: {values: [open, closed, stale]}}
+      - name: discovery_lag_days
+        data_tests: [non_negative]
+      - name: relevance
+        description: Fit score from 0 to 100 (app/scoring.py).
+        data_tests:
+          - in_range: {arguments: {min_value: 0, max_value: 100}}
+  - name: stg_job_sources
+    description: Where each job was seen (a job can be listed by several sources).
+    columns:
+      - name: job_source_id
+        data_tests: [unique, not_null]
+      - name: job_id
+        data_tests:
+          - relationships: {arguments: {to: ref('stg_jobs'), field: job_id}}
+  - name: stg_runs
+    columns:
+      - name: run_id
+        data_tests: [unique, not_null]
+      - name: status
+        data_tests:
+          - accepted_values: {arguments: {values: [running, success, partial, failed]}}
+  - name: stg_source_runs
+    columns:
+      - name: source_run_id
+        data_tests: [unique, not_null]
+      - name: run_id
+        data_tests:
+          - relationships: {arguments: {to: ref('stg_runs'), field: run_id}}
+      - name: items_seen
+        data_tests: [non_negative]
+      - name: items_new
+        data_tests: [non_negative]
+  - name: stg_applications
+    columns:
+      - name: application_id
+        data_tests: [unique, not_null]
+      - name: job_id
+        data_tests:
+          - unique
+          - relationships: {arguments: {to: ref('stg_jobs'), field: job_id}}
+  - name: stg_application_events
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: application_id
+        data_tests:
+          - relationships: {arguments: {to: ref('stg_applications'), field: application_id}}
+  - name: stg_llm_calls
+    columns:
+      - name: call_id
+        data_tests: [unique, not_null]
+      - name: cost_usd
+        data_tests: [non_negative]
+  - name: stg_budget_ledger
+    columns:
+      - name: entry_id
+        data_tests: [unique, not_null]

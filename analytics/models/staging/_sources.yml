@@ -1,0 +1,22 @@
+version: 2
+
+sources:
+  - name: jobradar
+    description: Extract of the Job Radar app database written by scripts/export_warehouse.py (analytics columns only).
+    database: jr_raw
+    schema: raw
+    loaded_at_field: first_seen_at
+    tables:
+      - name: companies
+      - name: jobs
+        config:
+          freshness:
+            warn_after: {count: 24, period: hour}
+            error_after: {count: 72, period: hour}
+      - name: job_sources
+      - name: runs
+      - name: source_runs
+      - name: applications
+      - name: application_events
+      - name: llm_calls
+      - name: budget_ledger

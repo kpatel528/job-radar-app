@@ -1,0 +1,43 @@
+version: 2
+
+models:
+  - name: rpt_weekly_pipeline
+    columns:
+      - name: week_start
+        data_tests: [unique, not_null]
+  - name: rpt_source_yield
+    columns:
+      - name: source_key
+        data_tests: [unique, not_null]
+      - name: failure_rate
+        data_tests: [between_0_and_1]
+      - name: eligible_rate
+        data_tests: [between_0_and_1]
+      - name: apply_rate
+        data_tests: [between_0_and_1]
+  - name: rpt_application_funnel
+    columns:
+      - name: role_family
+        data_tests: [unique, not_null]
+      - name: response_rate
+        data_tests: [between_0_and_1]
+  - name: rpt_ai_cost_monthly
+    data_tests:
+      - unique_combination:
+          arguments: {columns: [month_start, provider, model, task]}
+  - name: rpt_skill_demand
+    data_tests:
+      - unique_combination:
+          arguments: {columns: [role_family, skill]}
+    columns:
+      - name: share_of_postings
+        data_tests: [between_0_and_1]
+
+exposures:
+  - name: grafana_job_radar
+    type: dashboard
+    owner: {name: Job Radar}
+    description: Operational dashboard (deploy/monitoring/grafana/dashboards/job-radar.json); the warehouse answers the longer-term questions it can't.
+    depends_on:
+      - ref('rpt_source_yield')
+      - ref('rpt_ai_cost_monthly')

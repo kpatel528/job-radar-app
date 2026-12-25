@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: job-radar
+    folder: Job Radar
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

@@ -1,0 +1,32 @@
+name: jobradar
+version: "1.0.0"
+config-version: 2
+profile: jobradar
+
+model-paths: ["models"]
+snapshot-paths: ["snapshots"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: target
+clean-targets: [target, dbt_packages]
+
+models:
+  jobradar:
+    staging:
+      +materialized: view
+      +schema: staging
+    marts:
+      core:
+        +materialized: table
+        +schema: core
+      reporting:
+        +materialized: table
+        +schema: reporting
+
+snapshots:
+  jobradar:
+    +schema: snapshots
+
+tests:
+  jobradar:
+    +severity: error

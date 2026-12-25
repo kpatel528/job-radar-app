@@ -1,0 +1,35 @@
+# The hourly tick that runs due job searches, reminders and the weekly digest (same endpoint Vercel Cron calls).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: job-radar-tick
+spec:
+  schedule: "5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: tick
+              image: curlimages/curl:8.11.1
+              env:
+                - name: CRON_SECRET
+                  valueFrom: {secretKeyRef: {name: job-radar-secrets, key: CRON_SECRET}}
+              command: ["sh", "-c", "curl -fsS --max-time 840 -H \"Authorization: Bearer $CRON_SECRET\" http://job-radar/api/cron/tick"]
+              resources:
+                requests: {cpu: 10m, memory: 16Mi}
+                limits: {memory: 64Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: ["ALL"]}

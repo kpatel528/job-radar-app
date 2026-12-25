@@ -1,0 +1,13 @@
+# DuckDB warehouse next to this file. The raw extract (scripts/export_warehouse.py) is attached read-only, so
+# re-extracting never touches models or snapshot history.   Run from analytics/:  dbt build --profiles-dir .
+jobradar:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('JR_WAREHOUSE', 'warehouse.duckdb') }}"
+      threads: 4
+      attach:
+        - path: "{{ env_var('JR_RAW', 'jr_raw.duckdb') }}"
+          alias: jr_raw
+          read_only: true

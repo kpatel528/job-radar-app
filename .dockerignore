@@ -1,0 +1,28 @@
+# Personal data and secrets never go into an image
+PROFILE.yaml
+data/
+documents/
+content_bank/
+exports/
+.env*
+!.env.docker.example
+# Not needed at run time
+.git/
+.github/
+.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.coverage*
+tests/
+scripts/
+vendor/
+templates/
+analytics/
+infra/
+k8s/
+deploy/
+BUILD_SPEC.md
+*.md
+.DS_Store
+.vercel/

@@ -1,0 +1,278 @@
+# CI/CD: every push and pull request is linted, tested on SQLite and Postgres, security-scanned, built into a Docker
+# image, run with Docker Compose and deployed to a throwaway Kubernetes cluster (kind); Terraform is validated.
+# Pushes to main that pass everything deploy to Vercel (when the repository variable DEPLOY_ENABLED is "true"),
+# then a smoke test checks the live site and rolls the deploy back if it fails.
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false, fetch-depth: 0}
+      - name: gitleaks (pinned, checksum-verified) over the whole history
+        run: |
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o /tmp/g.tgz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/g.tgz" | sha256sum -c -
+          tar -xzf /tmp/g.tgz -C /tmp gitleaks
+          /tmp/gitleaks git . --redact --no-banner
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: "${{ env.PYTHON_VERSION }}"}
+      - run: pip install "ruff>=0.8"
+      - run: ruff check --output-format=github .
+
+  test:
+    name: test (${{ matrix.db }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgres]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U test" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "${{ env.PYTHON_VERSION }}"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Run tests with coverage
+        env:
+          TEST_DATABASE_URL: ${{ matrix.db == 'postgres' && 'postgresql+psycopg://test:test@localhost:5432/test' || '' }}
+        run: pytest --cov --cov-report=term --cov-report=xml --junitxml=junit.xml
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: test-results-${{ matrix.db }}
+          path: |
+            coverage.xml
+            junit.xml
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: "${{ env.PYTHON_VERSION }}"}
+      - run: pip install "bandit>=1.8" "pip-audit>=2.7"
+      - name: Static security analysis (bandit, medium+ severity)
+        run: bandit -c pyproject.toml -r app -ll
+      - name: Known vulnerabilities in dependencies (pip-audit)
+        run: pip-audit -r requirements.txt
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true
+          tags: job-radar:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Scan image for vulnerabilities (report only)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: job-radar:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Start app + Postgres with Docker Compose
+        run: |
+          printf 'JR_MASTER_KEY=%s\n' "$(python3 -c 'import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())')" > .env.docker
+          docker compose up -d --no-build --wait --wait-timeout 180
+        env:
+          COMPOSE_FILE: docker-compose.yml
+          JR_IMAGE: job-radar:ci
+      - name: Smoke test
+        run: |
+          curl -fsS http://127.0.0.1:8000/healthz
+          curl -fsS http://127.0.0.1:8000/readyz
+          curl -fsS http://127.0.0.1:8000/metrics | tee metrics.txt | grep -E '^jobradar_database_up 1$'
+          curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/
+      - name: Logs
+        if: always()
+        run: docker compose logs --no-color app | tail -100
+      - run: docker compose down -v
+        if: always()
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true
+          tags: job-radar:ci
+          cache-from: type=gha
+      - name: Create a kind cluster
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
+        with: {cluster_name: job-radar}
+      - name: Load the image into the cluster
+        run: kind load docker-image job-radar:ci --name job-radar
+      - name: Deploy
+        run: |
+          sed -i 's/newTag: latest/newTag: ci/' k8s/kustomization.yaml
+          kubectl apply -f k8s/namespace.yaml
+          PW=$(openssl rand -hex 16)
+          kubectl -n job-radar create secret generic job-radar-secrets \
+            --from-literal=POSTGRES_PASSWORD="$PW" \
+            --from-literal=DATABASE_URL="postgresql://jobradar:$PW@postgres:5432/jobradar" \
+            --from-literal=JR_MASTER_KEY="$(python3 -c 'import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())')" \
+            --from-literal=JR_PASSWORD="$(openssl rand -hex 12)" \
+            --from-literal=CRON_SECRET="ci-cron-secret"
+          kubectl apply --dry-run=server -k k8s
+          kubectl apply -k k8s
+          kubectl -n job-radar rollout status statefulset/postgres --timeout=180s
+          kubectl -n job-radar rollout status deployment/job-radar --timeout=240s
+      - name: Smoke test through the Service
+        run: |
+          kubectl -n job-radar port-forward svc/job-radar 8080:80 >/tmp/pf.log 2>&1 &
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8080/readyz && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8080/readyz
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/metrics)" = "401"   # needs the token in cloud mode
+          curl -fsS -H "Authorization: Bearer ci-cron-secret" http://127.0.0.1:8080/metrics | grep -E '^jobradar_database_up 1$'
+          kubectl -n job-radar create job tick-check --from=cronjob/job-radar-tick --dry-run=server -o name
+      - name: Cluster state
+        if: always()
+        run: |
+          kubectl -n job-radar get all,pvc,cronjob
+          kubectl -n job-radar logs deployment/job-radar --tail=60 || true
+
+  warehouse:
+    name: warehouse (dbt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: "${{ env.PYTHON_VERSION }}"}
+      - run: pip install -r requirements.txt "duckdb>=1.1" -r analytics/requirements.txt
+      - name: Extract synthetic data (no real data in CI)
+        run: python scripts/export_warehouse.py --demo 400
+      - name: dbt build (models, snapshot, 75 tests)
+        working-directory: analytics
+        run: |
+          dbt build --profiles-dir .
+          dbt build --profiles-dir .        # second run exercises the incremental model and snapshot
+          dbt docs generate --profiles-dir .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dbt-docs
+          path: |
+            analytics/target/index.html
+            analytics/target/manifest.json
+            analytics/target/catalog.json
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run: {working-directory: infra/terraform}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+      - run: terraform fmt -check -recursive
+      - name: terraform init (retried, provider downloads from GitHub sometimes fail)
+        run: for i in 1 2 3; do terraform init -backend=false -input=false && exit 0; sleep 15; done; exit 1
+      - run: terraform validate
+
+  deploy:
+    needs: [lint, test, security, docker, kubernetes, warehouse, terraform]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: {group: deploy-production, cancel-in-progress: false}
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: "${{ env.PYTHON_VERSION }}"}
+      - run: pip install -r requirements.txt
+      - name: Bundle Tectonic for PDF builds (pinned, checksum-verified) and warm its cache
+        run: |
+          mkdir -p vendor/tectonic/linux-x64
+          curl -fsSL "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%400.17.0/tectonic-0.17.0-x86_64-unknown-linux-musl.tar.gz" -o /tmp/t.tgz
+          echo "8533d07f9ccbd7a65824b9e0459041bca34af1eb33daba48f59215593753a3b7  /tmp/t.tgz" | sha256sum -c -
+          tar -xzf /tmp/t.tgz -C vendor/tectonic/linux-x64 tectonic
+          python - <<'PY'
+          import tempfile
+          from pathlib import Path
+          from app import latex
+          doc = {"contact": {"name": "Cache Warmup"}, "headline_title": "X", "headline_skills": ["A"], "education": [],
+                 "skill_lines": [{"label": "L", "items": ["A"]}],
+                 "sections": [{"name": "S", "entries": [{"title": "T", "location": "", "org": "", "dates": "", "bullets": ["b"]}]}]}
+          for tex in (latex.render_resume(doc, None, ""), latex.render_letter(doc["contact"], "Today", ["Team"], ["P"], "")):
+              ok, msg = latex.compile_tex(tex, Path(tempfile.mkdtemp()) / "x.pdf")
+              assert ok, msg
+          print("tectonic cache ready")
+          PY
+      - name: Deploy to Vercel
+        id: deploy
+        run: |
+          npm install -g vercel@latest
+          vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
+          URL=$(vercel deploy --prod --token "$VERCEL_TOKEN")
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+      - name: Smoke test production (roll back on failure)
+        env:
+          SITE: ${{ vars.PRODUCTION_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set +e
+          ok=1
+          curl -fsS "$SITE/healthz" || ok=0
+          curl -fsS "$SITE/readyz" || ok=0
+          curl -fsS -H "Authorization: Bearer $CRON_SECRET" "$SITE/api/cron/latex-check" | grep -q '"ok":true' || ok=0
+          if [ "$ok" != 1 ]; then
+            echo "::error::Smoke test failed - rolling back"
+            vercel rollback --yes --token "$VERCEL_TOKEN"
+            exit 1
+          fi
+          echo "Production is healthy: ${{ steps.deploy.outputs.url }}"

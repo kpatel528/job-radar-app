@@ -1,0 +1,220 @@
+"""Sign-up, per-user data isolation, owner-only controls and the job-preferences inbox."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+
+from app import db, prefs, secrets, storage, tenancy
+from app.models import Job, SecretValue, User
+from app.pipeline import run_pipeline
+from app.settings_store import get_settings, update_settings
+from app.sources.base import RawJob, SourceAdapter
+
+from .conftest import ORIG_SECRETS_GET
+
+H = {"X-JR": "1"}
+NOW = datetime.now(timezone.utc)
+
+
+@pytest.fixture
+def site(monkeypatch):
+    monkeypatch.setenv("JR_PASSWORD", "owner-password-123")
+    monkeypatch.setenv("JR_MASTER_KEY", Fernet.generate_key().decode())
+    monkeypatch.setattr("app.secrets.get", ORIG_SECRETS_GET)
+    for k in list(secrets.CATALOG):
+        monkeypatch.delenv(k.upper().replace("-", "_"), raising=False)
+    from app.main import app
+    return app
+
+
+def _client(app):
+    return TestClient(app)
+
+
+def _invite():
+    from app.routes_extra import signup_config
+    return signup_config()["code"]
+
+
+def _signup(app, email, invite=None, pw="a-good-password"):
+    c = _client(app)
+    r = c.post("/api/signup", json={"email": email, "password": pw, "invite": invite if invite is not None else _invite()}, headers=H)
+    return c, r
+
+
+class Fake(SourceAdapter):
+    kind = "fake"
+    key = "fake:1"
+
+    def fetch(self, since, settings):
+        return [RawJob(source_key=self.key, source_job_id="1", company="Shopify", title="Software Engineer Intern",
+                       url="https://shopify.com/j/1", locations=["Toronto, ON"], posted_at=NOW - timedelta(hours=2),
+                       employment_type="internship", verified_source=True)]
+
+
+def test_signup_needs_invite_by_default_and_makes_a_session(site):
+    _, r = _signup(site, "a@example.com", invite="wrong")
+    assert r.status_code == 403
+    c, r = _signup(site, "a@example.com")
+    assert r.status_code == 200 and "jr_session" in r.cookies
+    me = c.get("/api/me").json()
+    assert me["email"] == "a@example.com" and me["owner"] is False
+    _, r = _signup(site, "a@example.com")
+    assert r.status_code == 409
+    _, r = _signup(site, "short@example.com", pw="short")
+    assert r.status_code == 400
+    with db.session_scope() as s:
+        u = s.execute(select(User).where(User.email == "a@example.com")).scalar_one()
+        assert u.id != tenancy.OWNER and u.pw_hash.startswith("scrypt$") and "a-good-password" not in u.pw_hash
+
+
+def test_email_login_and_owner_login(site):
+    _signup(site, "b@example.com")
+    c = _client(site)
+    assert c.post("/api/login", json={"email": "b@example.com", "password": "nope"}).status_code == 401
+    assert c.post("/api/login", json={"email": "b@example.com", "password": "a-good-password"}).status_code == 200
+    assert c.get("/api/me").json()["owner"] is False
+    o = _client(site)
+    assert o.post("/api/login", json={"password": "owner-password-123"}).status_code == 200
+    assert o.get("/api/me").json()["owner"] is True
+
+
+def test_users_never_see_each_others_jobs_keys_files_or_settings(site):
+    a, _ = _signup(site, "a@example.com")
+    b, _ = _signup(site, "b@example.com")
+    with db.session_scope() as s:
+        uid_a = s.execute(select(User.id).where(User.email == "a@example.com")).scalar_one()
+        uid_b = s.execute(select(User.id).where(User.email == "b@example.com")).scalar_one()
+    # A gets a job; B does not
+    with tenancy.acting_as(uid_a):
+        run_pipeline("manual", adapters=[Fake()], use_ai=False)
+    assert len(a.get("/api/jobs?tab=all&only_new=false").json()["jobs"]) == 1
+    assert b.get("/api/jobs?tab=all&only_new=false").json()["jobs"] == []
+    # the same posting can still be tracked by B (per-user unique keys)
+    with tenancy.acting_as(uid_b):
+        run_pipeline("manual", adapters=[Fake()], use_ai=False)
+    with db.session_scope() as s:
+        assert s.execute(select(func.count()).select_from(Job).execution_options(all_users=True)).scalar() == 2
+    jid_a = a.get("/api/jobs?tab=all&only_new=false").json()["jobs"][0]["id"]
+    assert b.get(f"/api/jobs/{jid_a}").status_code == 404
+    # keys
+    assert a.post("/api/secrets/anthropic_api_key", json={"value": "sk-ant-A"}, headers=H).status_code == 200
+    with tenancy.acting_as(uid_b):
+        assert secrets.get("anthropic_api_key") is None
+    with tenancy.acting_as(uid_a):
+        assert secrets.get("anthropic_api_key") == "sk-ant-A"
+    with tenancy.acting_as(tenancy.OWNER):
+        assert secrets.get("anthropic_api_key") is None
+    with db.session_scope() as s:
+        assert s.get(SecretValue, f"u{uid_a}/anthropic_api_key") is not None
+    # files
+    with tenancy.acting_as(uid_a):
+        storage.put("bank.yaml", b"A's facts")
+    with tenancy.acting_as(uid_b):
+        assert storage.get("bank.yaml") is None
+    # settings
+    with tenancy.acting_as(uid_a), db.session_scope() as s:
+        update_settings(s, {"public_url": "https://a.example"})
+    with tenancy.acting_as(uid_b), db.session_scope() as s:
+        assert get_settings(s)["public_url"] == ""
+
+
+def test_server_env_keys_belong_to_the_owner_only(site, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-owner-env")
+    assert secrets.get("anthropic_api_key") == "sk-owner-env"
+    with tenancy.acting_as(42):
+        assert secrets.get("anthropic_api_key") is None
+
+
+def test_other_accounts_see_only_the_three_setup_keys_and_no_admin(site):
+    c, _ = _signup(site, "c@example.com")
+    names = [k["name"] for k in c.get("/api/secrets").json()["keys"]]
+    assert names == ["anthropic_api_key", "theirstack_api_key", "discord_webhook"]
+    assert c.post("/api/secrets/github_token", json={"value": "x"}, headers=H).status_code == 404
+    assert c.get("/api/admin/signup").status_code == 403
+    assert c.get("/api/discord/status").status_code == 403
+
+
+def test_delete_everything_only_touches_your_own_data(site):
+    a, _ = _signup(site, "a@example.com")
+    with db.session_scope() as s:
+        uid_a = s.execute(select(User.id).where(User.email == "a@example.com")).scalar_one()
+    with tenancy.acting_as(uid_a):
+        run_pipeline("manual", adapters=[Fake()], use_ai=False)
+    run_pipeline("manual", adapters=[Fake()], use_ai=False)  # owner
+    assert a.post("/api/delete-everything", json={"confirm": "DELETE EVERYTHING"}, headers=H).status_code == 200
+    with db.session_scope() as s:
+        assert s.execute(select(func.count()).select_from(Job)).scalar() == 1  # the owner's job is still there
+
+
+def test_owner_controls_signup_mode(site):
+    o = _client(site)
+    o.post("/api/login", json={"password": "owner-password-123"})
+    assert o.post("/api/admin/signup", json={"mode": "off"}, headers=H).status_code == 200
+    _, r = _signup(site, "d@example.com")
+    assert r.status_code == 403
+    o.post("/api/admin/signup", json={"mode": "open"}, headers=H)
+    _, r = _signup(site, "d@example.com", invite="")
+    assert r.status_code == 200
+    users = o.get("/api/admin/signup").json()["users"]
+    assert [u["email"] for u in users] == ["d@example.com"]
+
+
+def test_simple_prefs_parser_and_matching():
+    w = prefs.parse_simple("Software or data internships in Canada, remote is fine, no sales")
+    assert w["levels"] == ["intern"] and "software" in w["title_terms"] and "data" in w["title_terms"]
+    assert w["countries"] == ["CA"] and "remote" in w["workplace"] and not w["remote_only"] and "sales" in w["exclude"]
+    full = prefs.wants({"job_prefs": {"filters": w}})
+
+    def raw(title, locs=("Toronto, ON",), et="internship"):
+        return RawJob(source_key="x", source_job_id=title, company="X", title=title, url=None, locations=list(locs),
+                      posted_at=NOW, employment_type=et)
+    assert prefs.matches(raw("Software Engineering Intern"), full)
+    assert not prefs.matches(raw("Sales Intern"), full)
+    assert not prefs.matches(raw("Marketing Intern"), full)                          # no title term
+    assert not prefs.matches(raw("Software Engineer, New Grad", et="fulltime"), full)  # interns only
+    assert not prefs.matches(raw("Software Intern", locs=("Seattle, WA",)), full)    # not Canada
+    assert prefs.matches(raw("Data Intern", locs=("Remote",)), full)
+    assert prefs.matches(raw("Anything at all"), {})                                 # no preferences: no extra filter
+
+
+def test_prefs_shape_the_theirstack_query(monkeypatch):
+    from app.sources import theirstack
+    sent = {}
+
+    class R:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": []}
+
+    def fake_post(url, json, headers, timeout):
+        sent.update(json)
+        return R()
+    monkeypatch.setattr(theirstack.httpx, "post", fake_post)
+    monkeypatch.setattr("app.secrets.get", lambda name: "k" if name == "theirstack_api_key" else None)
+    w = prefs.parse_simple("New grad data roles in the United States, remote only, no sales")
+    st = {"theirstack": {}, "freshness": {"max_age_hours": 24}, "job_prefs": {"filters": w}}
+    theirstack.TheirStack().fetch(None, st)
+    assert sent["job_country_code_or"] == ["US"] and sent["workplace_types_or"] == ["remote"]
+    assert "intern" not in sent["job_title_or"] and "new grad" in sent["job_title_or"]
+    assert "sales" in sent["job_title_not"] and "junior" in sent["job_title_not"]
+    assert sent["job_title_pattern_or"] == [r"\bdata", r"\bresearch\ assistant", r"\bresearch\ intern"]
+    assert sent["posted_at_gte"] >= (NOW - timedelta(hours=24)).date().isoformat()
+    # no preferences: Canada, intern + new-grad titles
+    theirstack.TheirStack().fetch(None, {"theirstack": {}, "freshness": {"max_age_hours": 24}})
+    assert sent["job_country_code_or"] == ["CA"] and "intern" in sent["job_title_or"] and "junior" not in sent["job_title_or"]
+
+
+def test_short_title_words_match_whole_words_and_research_is_kept():
+    w = prefs.wants({"job_prefs": {"filters": {"title_terms": ["ai", "it", "statistic"]}}})
+
+    def ok(title):
+        return prefs.matches(RawJob(source_key="x", source_job_id="1", company="C", title=title, locations=["Toronto, ON"]), w)
+    assert ok("AI Intern") and ok("IT Support Co-op") and ok("Statistical Modelling Intern") and ok("Research Assistant")
+    assert not ok("Aircraft Maintenance Intern") and not ok("Italian Kitchen Intern") and not ok("Civil Engineering Intern")

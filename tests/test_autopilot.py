@@ -1,0 +1,275 @@
+"""The browser extension's API, the job-sheet sync, direct links and short resume names. No network."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app import autopilot, cron, db, direct, documents, pipeline, quick_tailor
+from app.models import Application, Document, Job, Run
+from app.normalize import norm_url
+from app.sources.public_sheet import LAYOUTS, PublicSheet
+
+H = {"X-JR": "1"}
+NOON = datetime(2026, 12, 24, 17, 10, tzinfo=timezone.utc)  # 12:10 in Toronto
+
+
+@pytest.fixture
+def client():
+    from app.main import app
+    return TestClient(app)
+
+
+@pytest.fixture
+def ext(client):
+    key = client.post("/api/extension/key", headers=H).json()["key"]
+    return TestClient(client.app, headers={**H, "Authorization": f"Bearer {key}"})
+
+
+def _job(title="Data Analyst Intern", url="https://job-boards.greenhouse.io/acme/jobs/12345", company="Acme", **kw):
+    with db.session_scope() as s:
+        c = pipeline.get_company(s, company)
+        j = Job(company_id=c.id, title=title, norm_title=title.lower(), canonical_key=f"{title}|{url}", apply_url=url, norm_url=norm_url(url), locations=["Toronto, ON"],
+                **{"relevance": 80, "eligibility": "ok", **kw})
+        s.add(j)
+        s.flush()
+        return j.id
+
+
+# ---------------- the key ----------------
+def test_the_key_opens_only_the_extension_addresses(client, monkeypatch):
+    monkeypatch.setenv("JR_PASSWORD", "x" * 12)
+    monkeypatch.setattr("app.runtime.login_required", lambda: True)
+    assert client.post("/api/extension/key", headers=H).status_code == 401  # only when signed in
+    key = autopilot.new_key()["key"]
+    auth = {**H, "Authorization": f"Bearer {key}"}
+    assert client.get("/api/ext/queue", headers=auth).status_code == 200
+    assert client.get("/api/ext/queue", headers=H).status_code == 401
+    assert client.get("/api/ext/queue", headers={**H, "Authorization": f"Bearer {key[:-1]}x"}).status_code == 401
+    for path in ("/api/jobs", "/api/settings", "/api/secrets", "/api/bank", "/api/extension"):
+        assert client.get(path, headers=auth).status_code in (401, 404), path
+    assert client.post("/api/ext/outcome", json={"job_id": 1, "outcome": "ready"}, headers={"Authorization": f"Bearer {key}"}).status_code == 403  # no X-JR
+    autopilot.new_key()
+    assert client.get("/api/ext/queue", headers=auth).status_code == 401  # the old key stopped working
+
+
+def test_only_a_hash_of_the_key_is_kept(client):
+    from app.models import Setting
+    key = client.post("/api/extension/key", headers=H).json()["key"]
+    with db.session_scope() as s:
+        assert key not in str([r.value for r in s.execute(select(Setting)).scalars()])
+    client.delete("/api/extension/key", headers=H)
+    assert client.get("/api/ext/me", headers={"Authorization": f"Bearer {key}"}).status_code == 401
+
+
+# ---------------- queue and outcomes ----------------
+def test_queue_order_and_what_is_left_out(ext):
+    good = _job()
+    abroad = _job("US Intern", "https://jobs.lever.co/x/1", international=True, relevance=99)
+    unclear = _job("Maybe Intern", "https://jobs.lever.co/x/2", eligibility="unclear", relevance=95)
+    for kw in ({"eligibility": "no"}, {"dismissed": True}, {"deadline": "2020-01-01"}, {"auto_state": "closed"}, {"status": "closed"}):
+        _job(f"Out {kw}", f"https://jobs.lever.co/x/{list(kw)[0]}", **kw)
+    done = _job("Applied Intern", "https://jobs.lever.co/x/9")
+    with db.session_scope() as s:
+        s.add(Application(job_id=done, stage="Applied", applied_at=datetime.now(timezone.utc)))
+    assert [j["id"] for j in ext.get("/api/ext/queue").json()["jobs"]] == [good, unclear]
+    assert [j["id"] for j in ext.get("/api/ext/queue?abroad=true").json()["jobs"]] == [good, unclear, abroad]
+
+
+def test_a_closed_link_is_reported_but_the_job_is_not_closed(ext):
+    jid = _job()
+    assert ext.post("/api/ext/outcome", json={"job_id": jid, "outcome": "closed", "note": "Says it is no longer open"}).status_code == 200
+    with db.session_scope() as s:
+        j = s.get(Job, jid)
+        assert j.status == "open" and j.check_result == "maybe_closed"
+    assert ext.get("/api/ext/queue").json()["jobs"] == []
+    rep = ext.get("/api/ext/report").json()["jobs"]
+    assert rep[0]["state"] == "closed" and rep[0]["note"] == "Says it is no longer open"
+    assert ext.post("/api/ext/summary", json={"run": "run-12345678"}).json()["closed"] == 1
+    assert ext.post("/api/ext/outcome", json={"job_id": jid, "outcome": "hacked"}).status_code == 400
+
+
+def _resume(job_id, pages=1):
+    with db.session_scope() as s:
+        meta = {"company": "Acme", "title": "Data Analyst Intern", "job_id": job_id, "checks": {"pages": pages}, "jd": "x"}
+        tex = documents.store(s, "resume_tex", "a.tex", b"tex", meta=meta)
+        pdf = documents.store(s, "resume", "PriyaMehta_Acme_Data.pdf", b"%PDF-1", meta={**meta, "tex_doc_id": tex.id})
+        return tex.id, pdf.id
+
+
+def test_resume_is_built_once_and_recorded_with_the_application(ext, monkeypatch):
+    jid, calls = _job(), []
+
+    def fake(body):
+        calls.append(body)
+        tex, pdf = _resume(jid)
+        return {"tex_doc_id": tex, "pdf_doc_id": pdf, "checks": {"pages": 1}, "run": {"cost": 0.02}, "missing": []}
+    monkeypatch.setattr("app.routes_studio.tailor_new", fake)
+    jd = "Build SQL reports and dashboards for store managers across Canada. " * 12
+    a = ext.post("/api/ext/resume", json={"job_id": jid, "jd": jd}).json()
+    b = ext.post("/api/ext/resume", json={"job_id": jid, "jd": jd}).json()
+    assert len(calls) == 1 and calls[0].jd == jd.strip() and a["pdf_doc_id"] == b["pdf_doc_id"] and b["reused"]
+    assert ext.get(f"/api/ext/resume/{a['pdf_doc_id']}").content == b"%PDF-1"
+    assert ext.post("/api/ext/outcome", json={"job_id": jid, "outcome": "applied"}).status_code == 200
+    with db.session_scope() as s:
+        ap = s.execute(select(Application)).scalar_one()
+        assert ap.stage == "Applied" and ap.resume_version_id == a["pdf_doc_id"]
+        assert s.get(Document, a["pdf_doc_id"]).status == "submitted"
+
+
+def test_every_studio_resume_is_listed_newest_version_only(ext):
+    def make(company, title, pages=1):
+        with db.session_scope() as s:
+            tex = Document(kind="resume_tex", name="t.tex", meta={"company": company, "title": title})
+            s.add(tex)
+            s.flush()
+            pdf = Document(kind="resume", name="PriyaMehta_RBC_Data.pdf", meta={"tex_doc_id": tex.id, "checks": {"pages": pages}})
+            s.add(pdf)
+            s.flush()
+            return pdf.id
+    make("RBC", "Data Analyst")
+    new, other = make("RBC", "Data Analyst"), make("RBC", "Data Engineer")
+    make("Acme", "Two pages", pages=2)
+    with db.session_scope() as s:
+        s.add(Document(kind="resume", name="uploaded.pdf", meta={}))
+    assert [r["id"] for r in ext.get("/api/ext/resumes").json()["resumes"]] == [other, new]  # same file name, different jobs: both kept
+
+
+def test_extension_cannot_download_other_documents(ext):
+    with db.session_scope() as s:
+        t = documents.store(s, "transcript", "t.pdf", b"%PDF-secret").id
+        other = documents.store(s, "resume", "old.pdf", b"%PDF-old").id
+    assert ext.get(f"/api/ext/resume/{t}").status_code == 404 and ext.get(f"/api/ext/resume/{other}").status_code == 404
+
+
+# ---------------- sheets ----------------
+def _csv(layout, *rows):
+    head = LAYOUTS[layout]["header"]
+    return "\n".join([",".join(f'"{h}"' for h in head)] + [",".join(f'"{r.get(h, "")}"' for h in head) for r in rows])
+
+
+GTA = {"Company": "Saputo", "Role": "Data Engineer Intern", "Location / mode": "Mississauga, ON – hybrid", "Term": "May 10 – Aug 13, 2027",
+       "Posted": "2026-11-16/17 (Workday showed 'Posted Today')", "Deadline": "Not shown", "I am": "Applied", "Why it fits / flags": "private note",
+       "Apply URL": "https://saputo.wd5.myworkdayjobs.com/x/job/Intern_JR68381"}
+
+
+def test_gta_sheet_rows_and_private_columns():
+    sh = PublicSheet("abc", "gta")
+    rows = sh.parse(_csv("gta", GTA, {**GTA, "Role": "Old Intern", "Deadline": "2026-12-01", "Apply URL": "https://x.co/1"}, {"Role": "no company"}), today="2026-12-24")
+    assert len(rows) == 1  # past its deadline / no company: left out
+    r = rows[0]
+    assert r.employment_type == "internship" and r.posted_at.date().isoformat() == "2026-11-16" and "private note" not in str(r)
+    with pytest.raises(Exception, match="header changed"):
+        sh.parse("Name,Phone\na,b")
+
+
+def test_sheet_sync_adds_only_what_is_missing(monkeypatch):
+    _job("Data Engineer Intern", "https://saputo.wd5.myworkdayjobs.com/x/job/Intern_JR68381", company="Saputo")
+    sh = PublicSheet("abc", "gta")
+    text = _csv("gta", GTA, {**GTA, "Role": "ML Intern", "Apply URL": "https://saputo.wd5.myworkdayjobs.com/x/job/ML_JR99999"})
+    monkeypatch.setattr(sh, "fetch", lambda since, st: sh.parse(text, today="2026-12-24"))
+    first = pipeline.run_pipeline("sheets", [sh], NOON, use_ai=False)
+    again = pipeline.run_pipeline("sheets", [sh], NOON + timedelta(hours=6), use_ai=False)
+    assert first["new"] == 1 and again["new"] == 0  # a month-old posting is still copied, and never twice
+    with db.session_scope() as s:
+        assert len(s.execute(select(Job)).scalars().all()) == 2
+
+
+def test_sheets_sync_twice_a_day_and_retry_after_a_failure(monkeypatch):
+    ran, result = [], {"status": "ok", "new": 0, "errors": 0}
+    monkeypatch.setattr(pipeline, "sync_sheets", lambda now=None: ran.append(now) or dict(result))
+    assert cron.sheets_due(NOON - timedelta(minutes=10)) is None  # 12:00
+    assert cron.sheets_due(NOON) and cron.sheets_due(NOON + timedelta(minutes=30)) is None
+    result["errors"] = 1
+    six = NOON + timedelta(hours=6)
+    assert cron.sheets_due(six)["errors"] == 1
+    result["errors"] = 0
+    assert cron.sheets_due(six + timedelta(minutes=5)) and cron.sheets_due(six + timedelta(minutes=10)) is None
+    assert len(ran) == 3
+
+
+def test_a_sheet_sync_does_not_count_as_the_main_search():
+    from app.settings_store import get_settings
+    six = datetime(2026, 12, 24, 23, 5, tzinfo=timezone.utc)  # 18:05
+    with db.session_scope() as s:
+        s.add_all([Run(kind="sheets", started_at=six - timedelta(minutes=2)), Run(kind="quick-add", started_at=six - timedelta(minutes=1))])
+        s.flush()
+        assert cron.due_run_slot(s, get_settings(s), six) == "18:00"
+
+
+# ---------------- direct links ----------------
+def test_job_boards_are_recognised():
+    for u in ("https://www.linkedin.com/jobs/view/1", "https://ca.indeed.com/viewjob?jk=1", "https://jobright.ai/jobs/info/1", "https://csjobs.ca/jobs/1"):
+        assert direct.is_board(u)
+    for u in ("https://job-boards.greenhouse.io/clio/jobs/1", "https://notlinkedin.com/x", "https://careers.google.dev/1", None):
+        assert not direct.is_board(u)
+    assert direct.slugs("Themis Solutions Inc. (Clio)")[0] == "clio"
+
+
+def test_direct_match_must_be_the_same_job():
+    def row(title, loc="Toronto, ON", url="u1", company=""):
+        return {"title": title, "locations": [loc], "url": url, "company": company}
+    m = lambda rows: direct.match("Clio", "Software Developer Intern, Summer 2027", ["Toronto, ON"], rows)  # noqa: E731
+    assert m([row("Software Developer Intern (Summer 2027)")])
+    assert not m([row("Software Developer Intern (Fall 2027)")]) and not m([row("Software Developer (Summer 2027)")])
+    assert not m([row("Software Developer Intern (Summer 2027)", "Austin, TX")])
+    assert not m([row("Software Developer Intern (Summer 2027)", company="Clio Snacks Bakery of Ohio".replace("Clio", "Other"))])
+    assert not m([row("Software Developer Intern (Summer 2027)"), row("Software Developer Intern (Summer 2027)", url="u2")])  # two: can't tell
+
+
+def test_resolve_never_opens_a_board_and_keeps_the_direct_link(ext, monkeypatch):
+    jid = _job(url="https://jobright.ai/jobs/info/1")
+    monkeypatch.setattr(direct, "find", lambda *a: None)
+    assert ext.post("/api/ext/resolve", json={"job_id": jid}).json()["board"] is True
+    monkeypatch.setattr(direct, "find", lambda *a: {"url": "https://jobs.lever.co/acme/1", "jd": "J" * 900})
+    r = ext.post("/api/ext/resolve", json={"job_id": jid}).json()
+    assert r["url"] == "https://jobs.lever.co/acme/1" and not r["board"] and len(r["jd"]) == 900
+    assert ext.get("/api/ext/queue").json()["jobs"][0]["url"] == "https://jobs.lever.co/acme/1"
+
+
+# ---------------- names ----------------
+@pytest.mark.parametrize("company,title,want", [
+    ("Shopify Inc.", "Data Engineer Intern, Summer 2027 (4 months)", "PriyaMehta_Shopify_DataEng"),
+    ("Royal Bank of Canada", "Quantitative Analyst", "PriyaMehta_RoyalBankOf_Quant"),
+    ("Société Générale", "Software Developer (New Grad)", "PriyaMehta_SocieteGenerale_SWE"),
+    ("The Extremely Long Named Consulting Partnership of Toronto", "Cloud Intern", None),
+    ("", "", "PriyaMehta"),
+])
+def test_resume_names_are_short(company, title, want):
+    n = quick_tailor.short_name("Priya Mehta", company, title)
+    assert (n == want or want is None) and len(n) <= 32 and n.replace("_", "").isalnum()
+
+
+def test_budget_stop_is_told_apart_from_a_bad_description(monkeypatch):
+    """402 makes the extension stop the whole run instead of failing job after job."""
+    import pytest
+    from fastapi import HTTPException
+
+    from app import autopilot, budget, routes_studio
+    from app.models import Company, Job
+    with db.session_scope() as s:
+        c = Company(name="Acme", norm_name="acme")
+        s.add(c)
+        s.flush()
+        j = Job(company_id=c.id, title="Data Intern", norm_title="data intern", canonical_key="acme|1", apply_url="https://x.example/1", description="d" * 700)
+        s.add(j)
+        s.flush()
+        jid = j.id
+    for err, code in ((budget.BudgetExceeded("Daily AI limit reached"), 402), (ValueError("Paste the full job description"), 400)):
+        def tailor(body, err=err):
+            routes_studio._err(err)
+        monkeypatch.setattr(routes_studio, "tailor_new", tailor)
+        with pytest.raises(HTTPException) as e:
+            autopilot.resume(autopilot.ResumeIn(job_id=jid))
+        assert e.value.status_code == code
+
+
+def test_page_links_follow_file_contents():
+    import hashlib
+
+    from app.config import WEB_DIR
+    from app.main import _page
+    for name, files in (("index.html", ("app.js", "studio.js", "style.css")), ("login.html", ("style.css",)), ("widget.html", ("style.css",))):
+        html = _page(name).body.decode()
+        for f in files:
+            assert f"/static/{f}?v={hashlib.sha256((WEB_DIR / f).read_bytes()).hexdigest()[:10]}" in html

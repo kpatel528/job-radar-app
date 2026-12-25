@@ -1,0 +1,9 @@
+# Tools for tests and CI (not needed to run the app)
+-r requirements.txt
+uvicorn==0.57.0
+pytest>=9
+pytest-cov>=6
+ruff>=0.8
+bandit>=1.8
+pip-audit>=2.7
+duckdb>=1.1

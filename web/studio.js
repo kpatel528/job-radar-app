@@ -1,0 +1,644 @@
+// Job Radar M5–M8 screens: application detail, calendar, reminders, Resume Studio, Prep, Insights, Documents, ops.
+const post = (p, body) => api(p, { method: "POST", body: JSON.stringify(body || {}) });
+const patch = (p, body) => api(p, { method: "PATCH", body: JSON.stringify(body || {}) });
+const toLocalInput = (iso) => (iso ? new Date(iso).toLocaleString("sv-SE", { timeZone: "America/Toronto" }).slice(0, 16).replace(" ", "T") : "");
+const LBL = { verified: "✔ verified", recommendation: "💡 recommendation" };
+
+// ---------------- Pipeline extra views ----------------
+state.calMonth = state.calMonth || new Date().toISOString().slice(0, 7);
+async function calendarView(el) {
+  const ev = await api("/api/calendar");
+  const [y, m] = state.calMonth.split("-").map(Number);
+  const first = new Date(y, m - 1, 1), start = new Date(first); start.setDate(1 - ((first.getDay() + 6) % 7));
+  const todayIso = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Toronto" });
+  let cells = "";
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    const iso = d.toLocaleDateString("sv-SE");
+    cells += `<div class="d ${iso === todayIso ? "today" : ""} ${d.getMonth() !== m - 1 ? "out" : ""}"><b>${d.getDate()}</b>
+      ${ev.filter((e) => e.date === iso).map((e) => `<div class="ev ${e.kind}" title="${esc(e.label)}" data-do="openApp" data-a="${e.app_id}">${e.time ? e.time + " " : ""}${esc(e.label)}</div>`).join("")}</div>`;
+  }
+  el.innerHTML = `<div class="filters"><button id="cp">◀</button><b>${first.toLocaleString("en-CA", { month: "long", year: "numeric" })}</b><button id="cn">▶</button>
+    <span class="small muted">interviews · assessments · deadlines · applied</span></div>
+    <div class="cal">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => `<div class="small muted">${d}</div>`).join("")}${cells}</div>`;
+  const shift = (k) => { const d = new Date(y, m - 1 + k, 1); state.calMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; pages.pipeline(); };
+  $("#cp").onclick = () => shift(-1); $("#cn").onclick = () => shift(1);
+}
+async function statusView(el) {
+  const res = await api("/api/applications?include_archived=true");
+  const groups = {};
+  res.applications.forEach((a) => (groups[a.archived ? "Archived" : a.stage + (a.outcome ? ` — ${a.outcome}` : "")] ||= []).push(a));
+  el.innerHTML = Object.entries(groups).map(([k, list]) => `<div class="card"><b>${esc(k)}</b> (${list.length})<ul>${list.map((a) => `<li><a href="#" data-do="openApp" data-a="${a.id}">${esc(a.job.title)}</a> — ${esc(a.job.company)}</li>`).join("")}</ul></div>`).join("") || `<div class="card muted">Nothing yet.</div>`;
+}
+
+// ---------------- Application detail drawer ----------------
+async function openApp(id) {
+  const a = await api(`/api/applications/${id}`);
+  const c = a.contact || {};
+  drawer(`<div class="dhead">${closeBtn()}
+    <h1>${esc(a.job.title)}</h1><div class="muted small">${esc(a.job.company)} · ${esc((a.job.locations || []).join(" · "))}</div>
+    <div style="margin-top:8px"><span class="badge b-acc">${esc(a.stage)}</span>${a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : ""}${a.archived ? '<span class="badge">Archived</span>' : ""}</div>
+    <div class="actionbar"><a class="btn" href="${esc(a.job.apply_url)}" target="_blank" rel="noopener">Open posting ${icon("ext", 14)}</a><button data-do="openJob" data-a="${a.job.id}">Job details</button>
+      <button data-do="tailorFor" data-a="${a.job.id}">Tailor resume</button><button data-do="coverFor" data-a="${a.job.id}">Cover letter</button><button data-do="packetFor" data-a="${id}">Build packet…</button></div></div>
+    <div class="dbody"><div class="card kv small">
+      <span>Stage</span><span><select id="adStage">${a.stages.map((s) => `<option ${s === a.stage ? "selected" : ""}>${s}</option>`).join("")}</select>
+        <select id="adOutcome"><option value="">(outcome)</option>${a.outcomes.map((o) => `<option ${o === a.outcome ? "selected" : ""}>${o}</option>`).join("")}</select></span>
+      <span>Deadline</span><span><input id="adDeadline" value="${esc(a.deadline || "")}" placeholder="YYYY-MM-DD"></span>
+      <span>Applied</span><span>${a.applied_at ? fmtDate(a.applied_at) : "—"} ${a.first_response_at ? "· first response " + fmtDate(a.first_response_at) : a.applied_at ? `<button id="adResp">Mark response received</button>` : ""}</span>
+      <span>Contact 🔒</span><span><input id="cName" placeholder="name" value="${esc(c.name || "")}"> <input id="cEmail" placeholder="email" value="${esc(c.email || "")}"><br><input id="cNotes" placeholder="contact notes" style="width:100%;margin-top:4px" value="${esc(c.notes || "")}"></span>
+      <span>Notes</span><span><textarea id="adNotes" style="min-height:60px">${esc(a.notes || "")}</textarea></span>
+      <span>Outcome details</span><span><input id="adOutDet" style="width:100%" value="${esc(a.outcome_details || "")}"></span>
+      <span></span><span class="actionbar" style="margin:0"><button class="primary" id="adSave">Save changes</button><button id="adArchive">${a.archived ? "Unarchive" : "Archive"}</button></span></div>
+    <h2>Interviews</h2>${a.interviews.map((i) => `<div class="card small"><b>${esc(i.round)}</b> ${esc(i.kind || "")} · ${fmtDate(i.at)} ${esc(i.location || "")}
+       ${!i.calendar_reminder_dismissed ? `<div class="banner" style="margin:6px 0">📱 Add this interview to your phone calendar. <button data-do="calNoted" data-a="${i.id}" data-b="${id}">Done</button></div>` : ""}
+       <div>${esc(i.notes || "")}</div><button data-do="delInterview" data-a="${i.id}" data-b="${id}">Delete</button></div>`).join("") || '<p class="small muted">None yet.</p>'}
+    <div class="filters"><input id="ivRound" value="Round ${a.interviews.length + 1}" style="width:90px"><select id="ivKind"><option>phone</option><option>technical</option><option>behavioral</option><option>onsite</option><option>final</option></select>
+      <input type="datetime-local" id="ivAt"><input id="ivLoc" placeholder="where / link"><button id="ivAdd">Add interview</button></div>
+    <h2>Assessments</h2>${a.assessments.map((t) => `<div class="small"><label><input type="checkbox" ${t.done ? "checked" : ""} data-do="assessDone" data-a="${t.id}"> ${esc(t.kind)} — due ${fmtDate(t.due_at)}</label></div>`).join("") || '<p class="small muted">None yet.</p>'}
+    <div class="filters"><input id="asKind" value="Online assessment"><input type="datetime-local" id="asDue"><button id="asAdd">Add assessment</button></div>
+    <h2>Documents</h2>${docsList(a.documents, id)}
+    <h2>Reminders</h2>${remindersBlock(a.reminders)}
+    <h2>Timeline</h2><ul class="small">${a.timeline.map((e) => `<li>${fmtDate(e.at)} — ${esc(e.kind)} ${esc(JSON.stringify(e.detail || {}))}</li>`).join("")}</ul>
+    ${a.jd_snapshot ? `<h2>Job description snapshot</h2><pre>${esc(a.jd_snapshot)}</pre>` : ""}</div>`);
+  $("#adSave").onclick = async () => {
+    const body = { notes: $("#adNotes").value, deadline: $("#adDeadline").value, outcome_details: $("#adOutDet").value,
+      contact: { name: $("#cName").value, email: $("#cEmail").value, notes: $("#cNotes").value } };
+    if ($("#adOutcome").value || a.outcome) body.outcome = $("#adOutcome").value;
+    if ($("#adStage").value !== a.stage) body.stage = $("#adStage").value;
+    try { await patch(`/api/applications/${id}`, body); openApp(id); } catch (e) { alert(e.message.includes("outcome") ? "Pick an outcome before closing." : e.message); }
+  };
+  $("#adArchive").onclick = async () => { await patch(`/api/applications/${id}`, { archived: !a.archived }); openApp(id); };
+  if ($("#adResp")) $("#adResp").onclick = async () => { await patch(`/api/applications/${id}`, { first_response: true }); openApp(id); };
+  $("#ivAdd").onclick = async () => {
+    if (!$("#ivAt").value) return alert("Pick a date and time");
+    const r = await post(`/api/applications/${id}/interviews`, { round: $("#ivRound").value, kind: $("#ivKind").value, at: $("#ivAt").value, location: $("#ivLoc").value });
+    toast(r.calendar_note, "ok"); openApp(id);
+  };
+  $("#asAdd").onclick = async () => { await post(`/api/applications/${id}/assessments`, { kind: $("#asKind").value, due_at: $("#asDue").value || null }); openApp(id); };
+}
+function docsList(docs, appId) {
+  if (!docs.length) return '<p class="small muted">No documents yet.</p>';
+  return `<table><tr><th>Document</th><th>Status</th><th>Checks</th><th><span class="sr-only">Actions</span></th></tr>${docs.map((d) => `<tr>
+    <td class="small">${d.status === "submitted" ? "📌 " : ""}${d.encrypted ? "🔒 " : ""}<a href="/api/documents/${d.id}/file" target="_blank">${esc(d.name)}</a><div class="muted">${esc(d.kind)}</div></td>
+    <td class="small">${esc(d.status)}</td>
+    <td class="small">${d.checks ? (d.checks.compiled === false ? "⚠️ not compiled" : d.checks.issues && d.checks.issues.length ? "⚠️ " + esc(d.checks.issues.join("; ")) : "✅ " + (d.checks.fill_pct ? d.checks.fill_pct + "% full" : "ok")) : ""}</td>
+    <td>${d.kind === "resume" && d.status === "draft" ? `<button data-do="reviewDoc" data-a="${d.id}">Review</button>` : ""}${d.kind === "cover_letter" && d.status === "draft" ? `<button data-do="reviewDoc" data-a="${d.id}">Review</button>` : ""}</td></tr>`).join("")}</table>`;
+}
+
+async function tailorFor(jobId) {
+  const useAi = confirm("Also ask the writing model to propose rewrites? (OK = yes, costs a few cents; Cancel = bank bullets only)");
+  $("#runState").textContent = "Tailoring resume…";
+  try {
+    const r = await post(`/api/jobs/${jobId}/tailor`, { use_ai: useAi });
+    $("#runState").textContent = "";
+    reviewDoc(r.document_id);
+  } catch (e) { $("#runState").textContent = ""; alert(e.message); }
+}
+async function coverFor(jobId) {
+  if (!confirm("Write a cover letter for this job with the writing model? (on request only; costs a few cents)")) return;
+  $("#runState").textContent = "Writing cover letter…";
+  try { const r = await post(`/api/jobs/${jobId}/cover-letter`); $("#runState").textContent = ""; reviewDoc(r.document_id); }
+  catch (e) { $("#runState").textContent = ""; alert(e.message); }
+}
+async function packetFor(appId) {
+  const docs = (await api(`/api/documents?application_id=${appId}`)).concat(await api("/api/documents?library=true")).filter((d) => d.is_pdf && d.kind !== "packet");
+  const list = docs.map((d, i) => `${i + 1}. ${d.name} (${d.kind})`).join("\n");
+  const pick = prompt(`Merge which PDFs, in order? Enter numbers like 1,3,2\n\n${list}`);
+  if (!pick) return;
+  const ids = pick.split(",").map((x) => docs[+x.trim() - 1]?.id).filter(Boolean);
+  try { await post("/api/packets", { application_id: appId, document_ids: ids, name: "Application_Packet.pdf" }); openApp(appId); } catch (e) { alert(e.message); }
+}
+
+// ---------------- review screen (diff + approvals) ----------------
+async function reviewDoc(docId) {
+  closeDrawer();
+  location.hash = "#review";
+  const d = await api(`/api/documents/${docId}`);
+  const m = d.meta || {};
+  const kws = new Set((m.keywords_matched || []).map((k) => k.toLowerCase()));
+  const hl = (t) => esc(t).replace(/[A-Za-z][A-Za-z+#.\-]{2,}/g, (w) => (kws.has(w.toLowerCase()) ? `<span class="kw">${w}</span>` : w));
+  const props = (m.proposals || []);
+  const ch = m.checks || {};
+  $("#main").innerHTML = `${pageHead("Review: " + esc(d.name), d.kind === "resume" ? "Check the PDF, accept or reject each rewrite, then approve to freeze this version." : "Check every sentence before you use it.")}
+    <p class="small">${ch.compiled === false ? `⚠️ Not compiled: ${esc(ch.error)} — the .tex is saved.` : `Checks: ${ch.pages} page · ${ch.fill_pct ?? "?"}% full · ${(ch.issues || []).length ? "⚠️ " + esc(ch.issues.join("; ")) : "✅ passed"}${(ch.short_last_lines || []).length ? ` · ${ch.short_last_lines.length} bullet(s) may end with a short last line` : ""}`}
+    ${ch.owner_check ? `<br>check_resume.py exit ${ch.owner_check.exit}` : ""}</p>
+    ${m.ai_error ? `<div class="banner">AI rewrites skipped: ${esc(m.ai_error)}</div>` : ""}
+    <div class="split"><div>
+      ${d.kind === "resume" ? `
+      <div class="card"><b>Job keywords covered</b> <span class="small">${(m.keywords_matched || []).map((k) => `<span class="kw">${esc(k)}</span>`).join(" ")}</span>
+        ${(m.keywords_missing || []).length ? `<div class="small muted">Required skills not on the page (not added, because they aren't in your bank): ${esc(m.keywords_missing.join(", "))}</div>` : ""}</div>
+      <div class="card"><b>Proposed rewrites (${props.length})</b> <span class="small muted">accept or reject each; blocked ones failed the claim checker</span>
+        ${props.map((p) => `<div class="cand"><div class="diff-del small">${esc(p.original)}</div><div class="diff-add small">${hl(p.proposed)}</div>
+          ${p.problems.length ? `<div class="conf">Blocked: ${esc(p.problems.join("; "))}</div>` : p.status === "pending" ? `<label><input type="radio" name="p_${p.variant_id}" value="accept"> accept</label> <label><input type="radio" name="p_${p.variant_id}" value="reject" checked> reject</label>` : `<i>${esc(p.status)}</i>`}</div>`).join("") || '<p class="small muted">No AI rewrites (bank bullets used as approved).</p>'}</div>
+      <div class="card"><b>Compared with your base resume</b>
+        ${(m.diff?.added || []).map((t) => `<div class="diff-add small">+ ${hl(t)}</div>`).join("")}${(m.diff?.removed || []).map((t) => `<div class="diff-del small">− ${esc(t)}</div>`).join("") || ""}
+        ${!(m.diff?.added || []).length && !(m.diff?.removed || []).length ? '<p class="small muted">Same bullets as the base resume (order and skills may differ).</p>' : ""}</div>`
+      : `<div class="card"><b>Facts used</b><ul class="small">${(m.facts_used || []).map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
+         ${(m.claim_problems || []).length ? `<div class="conf">Claim checker: ${esc(m.claim_problems.join("; "))} — edit or regenerate before using.</div>` : '<div class="small t2">Claim checker: no unsupported numbers or skills found.</div>'}</div>`}
+      ${d.status === "draft" ? `<p><button class="primary" id="approveDoc">Approve${d.kind === "resume" ? " and freeze this version" : ""}</button></p>` : `<p><b>Status: ${esc(d.status)}</b></p>`}
+      <p><a href="#pipeline" data-do="backToApp" data-a="${d.application_id}">Back to the application</a></p>
+    </div><div>${d.is_pdf ? `<iframe class="pdf" src="/api/documents/${d.id}/file"></iframe>` : `<pre>${esc("(PDF not compiled; open the .tex)")}</pre>`}</div></div>`;
+  if ($("#approveDoc")) $("#approveDoc").onclick = async () => {
+    const decisions = {};
+    props.filter((p) => p.status === "pending" && !p.problems.length).forEach((p) => { decisions[p.variant_id] = document.querySelector(`input[name="p_${p.variant_id}"]:checked`)?.value || "reject"; });
+    $("#approveDoc").disabled = true; $("#approveDoc").textContent = "Building final version…";
+    const r = await post(`/api/documents/${docId}/finalize`, { decisions });
+    reviewDoc(r.document_id);
+  };
+}
+pages.review = async () => { $("#main").innerHTML = '<div class="card muted">Open a document from an application to review it.</div>'; };
+
+// ---------------- Resume Studio (simple) ----------------
+const studio = { tab: "tailor", cur: null, busy: false, pendingId: null, models: null, cmp: JSON.parse(localStorage.getItem("jr.cmp") || "null") };
+async function pageStudio() {
+  const tabs = [["tailor", "Tailor"], ["history", "My resumes"], ["grow", "Close the gaps"], ["facts", "Your facts"]];
+  $("#main").innerHTML = `${pageHead("Resume Studio", "Paste a job description. The AI writes a one-page resume from your facts only, then you apply and record it.",
+      `<a class="small muted" href="#bank">Advanced: import / bank editor</a>`)}
+    <div class="tabs">${tabs.map(([k, l]) => `<button data-sx="${k}" class="${studio.tab === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="sxBody"></div>`;
+  $$("[data-sx]").forEach((b) => (b.onclick = () => { studio.tab = b.dataset.sx; pageStudio(); }));
+  const el = $("#sxBody");
+  if (studio.tab === "tailor") return studioTailor(el);
+  if (studio.tab === "history") return studioHistory(el);
+  if (studio.tab === "grow") return studioGrow(el);
+  return studioFacts(el);
+}
+const money = (v) => (v == null ? "—" : v < 0.01 ? `${(v * 100).toFixed(2)}¢` : `$${v.toFixed(v < 1 ? 3 : 2)}`);
+async function studioModels(force) {
+  if (!studio.models || force) studio.models = await api("/api/tailor/models");
+  return studio.models;
+}
+function studioDraft(save) {
+  if (save) localStorage.setItem("jr.draft", JSON.stringify({ jd: $("#txJd").value, company: $("#txCo").value, title: $("#txTi").value, url: $("#txUrl").value }));
+  return JSON.parse(localStorage.getItem("jr.draft") || "{}");
+}
+BG.handlers.tailor = async (t, result) => {
+  if (t.group) { if (studio.cmp && studio.cmp.group === t.group && $("#cmpView")) studioCompare($("#sxBody")); return; }
+  if (t.id !== studio.pendingId || t.status !== "done") { if ($("#txState") && t.id === studio.pendingId) studioTailor($("#sxBody")); return; }
+  studio.pendingId = null;
+  if (!$("#txGo")) return; // the user is elsewhere; the tray has an Open button
+  studio.cur = result?.tex ? result : await api(`/api/tailor/${t.doc}`);
+  studioTailor($("#sxBody"));
+};
+async function studioTailor(el) {
+  if (studio.cmp) return studioCompare(el);
+  if (studio.cur) return studioResult(el, studio.cur);
+  let mm;
+  try { mm = await studioModels(); } catch (e) { mm = { models: [], default: "" }; }
+  const d = studioDraft();
+  const groups = [...new Set(mm.models.map((m) => m.provider_label))];
+  const opt = (m) => `<option value="${m.id}" ${m.id === mm.default ? "selected" : ""} ${m.available ? "" : "disabled"}>${esc(m.label)} · ~${money(m.typical_cost)}${m.available ? "" : " (add key)"}</option>`;
+  const running = BG.tasks.find((t) => t.id === studio.pendingId && t.status === "running");
+  el.innerHTML = `<div class="card"><div class="form-grid">
+      <label class="field"><span>Company (optional — read from the posting)</span><input id="txCo" value="${esc(d.company || "")}"></label>
+      <label class="field"><span>Job title (optional)</span><input id="txTi" value="${esc(d.title || "")}"></label>
+      <label class="field" style="grid-column:1/-1"><span>Job link (optional, saved with the application)</span><input id="txUrl" placeholder="https://…" value="${esc(d.url || "")}"></label></div>
+    <label class="field" style="margin-top:10px"><span>Job description</span><textarea id="txJd" style="min-height:300px" placeholder="Paste the whole posting here">${esc(d.jd || "")}</textarea></label>
+    <div class="actionbar" style="flex-wrap:wrap"><label class="field" style="margin:0;min-width:300px"><span>AI model</span>
+        <select id="txModel">${groups.map((g) => `<optgroup label="${esc(g)}">${mm.models.filter((m) => m.provider_label === g).map(opt).join("")}</optgroup>`).join("")}</select></label>
+      <button class="primary" id="txGo" ${running ? "disabled" : ""}>${running ? "Working…" : "Tailor my resume"}</button>
+      <span class="small muted" id="txState">${running ? "Writing in the background — you can leave this page. It shows in the corner when it's ready." : "Price is a typical estimate; the real cost is shown after."}</span></div>
+    <details id="txCmp" style="margin-top:10px"><summary class="small"><b>Compare models</b> — tailor this job with several models at once and see them side by side</summary>
+      <div class="mpick">${mm.models.map((m) => `<label class="${m.available ? "" : "off"}"><input type="checkbox" value="${m.id}" ${m.available ? "" : "disabled"}>
+        <span>${esc(m.label)} <span class="tiny muted">~${money(m.typical_cost)}${m.available ? "" : " · needs " + esc(m.provider_label) + " key"}</span></span></label>`).join("")}</div>
+      <div class="actionbar"><button id="txCmpGo">Compare selected</button><span class="small muted" id="txCmpState">Each model is a separate run and is charged separately. All of them run at the same time.</span></div></details></div>`;
+  ["#txCo", "#txTi", "#txUrl", "#txJd"].forEach((s) => ($(s).oninput = () => studioDraft(true)));
+  const job = () => ({ jd: $("#txJd").value, company: $("#txCo").value, title: $("#txTi").value, url: $("#txUrl").value });
+  const label = (j, m) => `${(j.title || "Resume").slice(0, 40)}${j.company ? " · " + j.company.slice(0, 30) : ""} — ${m}`;
+  const short = () => ($("#txJd").value.trim().length < 200 ? (toast("Paste the full job description first (at least a few paragraphs).", "err"), true) : false);
+  $("#txGo").onclick = () => {
+    if (short()) return;
+    const sel = mm.models.find((m) => m.id === $("#txModel").value);
+    const t = bgStart("tailor", label(job(), sel?.label || "AI"), "/api/tailor", { ...job(), model: $("#txModel").value });
+    studio.pendingId = t.id; studioTailor(el);
+  };
+  $("#txCmpGo").onclick = () => {
+    if (short()) return;
+    const ids = $$("#txCmp input:checked").map((x) => x.value);
+    if (ids.length < 2) return toast("Tick at least two models to compare", "err");
+    const est = ids.reduce((n, id) => n + (mm.models.find((m) => m.id === id)?.typical_cost || 0), 0);
+    if (!confirm(`Run ${ids.length} models on this job? Estimated total: about ${money(est)}.`)) return;
+    const j = job(), group = newId();
+    studio.cmp = { group, title: j.title, company: j.company, items: ids.map((id) => {
+      const m = mm.models.find((x) => x.id === id);
+      return { model: id, label: m.label, task: bgStart("tailor", label(j, m.label), "/api/tailor", { ...j, model: id }, { group, quiet: true }).id };
+    }) };
+    localStorage.setItem("jr.cmp", JSON.stringify(studio.cmp));
+    studioCompare(el);
+  };
+}
+function studioCompare(el) {
+  const c = studio.cmp;
+  const tasks = c.items.map((it) => ({ ...it, t: BG.tasks.find((x) => x.id === it.task) || { status: "error", error: "Lost — run it again" } }));
+  const done = tasks.filter((x) => x.t.status === "done");
+  const cheapest = done.length ? Math.min(...done.map((x) => x.t.res?.cost ?? 9)) : null;
+  el.innerHTML = `<div class="card" id="cmpView"><div class="page-head" style="margin:0"><div><h2 style="margin:0">Model comparison${c.title ? " — " + esc(c.title) : ""}${c.company ? " · " + esc(c.company) : ""}</h2>
+      <p class="small muted">${done.length} of ${tasks.length} finished. Fewer "fixes" means the model stuck to your facts better. Each result is also saved in My resumes.</p></div>
+      <div class="actionbar" style="margin:0"><button id="cmpBack">Back to the form</button></div></div></div>
+    <div class="cmp">${tasks.map((x) => {
+      const t = x.t, r = t.res || {};
+      const secs = Math.round(((t.finished || Date.now()) - t.started) / 1000);
+      if (t.status === "running") return `<div class="card"><h3>${esc(x.label)}</h3><p class="small"><span class="spin"></span> Working… ${secs}s</p></div>`;
+      if (t.status === "error") return `<div class="card"><h3>${esc(x.label)}</h3><p class="small conf">✖ ${esc(t.error || "Failed")}</p></div>`;
+      const pg = !r.pages ? `<span class="badge b-unclear">.tex only</span>` : r.pages === 1 ? `<span class="badge b-ok">1 page${r.fill ? " · " + r.fill + "% full" : ""}</span>` : `<span class="badge b-no">${r.pages} pages</span>`;
+      return `<div class="card"><div class="page-head" style="margin:0 0 6px"><h3 style="margin:0">${esc(x.label)}</h3>${r.cost === cheapest ? '<span class="badge b-ok">cheapest</span>' : ""}</div>
+        <p class="small"><b>${money(r.cost)}</b> · ${r.secs ?? secs}s · ${pg} · <span class="badge ${r.fixes ? "b-unclear" : "b-ok"}">${r.fixes} fix${r.fixes === 1 ? "" : "es"}</span> · ${r.matched} keywords matched</p>
+        ${r.pdf ? `<iframe title="${esc(x.label)} PDF" loading="lazy" src="/api/documents/${r.pdf}/file#view=FitH&toolbar=0"></iframe>` : ""}
+        <div class="actionbar"><button class="sm" data-copen="${t.doc}">Open</button><button class="sm" data-cdef="${x.model}">Use this model by default</button></div></div>`;
+    }).join("")}</div>`;
+  $("#cmpBack").onclick = () => { studio.cmp = null; localStorage.removeItem("jr.cmp"); studioTailor(el); };
+  $$("[data-copen]", el).forEach((b) => (b.onclick = async () => { studio.cur = await api(`/api/tailor/${b.dataset.copen}`); studio.cmp = null; localStorage.removeItem("jr.cmp"); studioTailor(el); }));
+  $$("[data-cdef]", el).forEach((b) => (b.onclick = async () => {
+    await api("/api/tailor/models/default", { method: "PUT", body: JSON.stringify({ model: b.dataset.cdef }) });
+    studio.models = null; toast("Default model saved", "ok");
+  }));
+}
+function studioResult(el, r) {
+  const ch = r.checks || {}, locked = r.status === "submitted";
+  const badge = !ch.compiled ? `<span class="badge b-no">Not compiled</span>` : ch.pages === 1 ? `<span class="badge b-ok">1 page${ch.fill_pct ? ` · ${ch.fill_pct}% full` : ""}</span>` : `<span class="badge b-no">${ch.pages} pages</span>`;
+  el.innerHTML = `<div class="card"><div class="page-head" style="margin:0"><div><h2 style="margin:0">${esc(r.title || "Resume")} — ${esc(r.company || "")}</h2>
+      <p class="small muted">${badge} ${locked ? `<span class="badge b-violet">Applied · locked</span>` : ""}${r.run ? ` · written by ${esc(r.run.model_label)} · ${money(r.run.cost)} · ${r.run.seconds}s` : ""}</p></div>
+      <div class="actionbar" style="margin:0"><button id="rsNew">New job</button>
+      ${r.pdf_doc_id ? `<a class="btn" href="/api/documents/${r.pdf_doc_id}/file?download=1"><button>Download PDF</button></a>` : ""}
+      <a href="/api/documents/${r.tex_doc_id}/file?download=1"><button>Download .tex</button></a>
+      ${locked ? "" : `<button class="primary" id="rsApplied">I applied with this resume</button>`}</div></div></div>
+    ${!ch.compiled ? `<div class="banner">${esc(ch.error || "The PDF couldn't be compiled here.")} You can still download the .tex and compile it in Overleaf or on your Mac.</div>` : ""}
+    <div class="cols-2"><div class="card" style="padding:0;overflow:hidden">${r.pdf_doc_id ? `<iframe title="Resume PDF" src="/api/documents/${r.pdf_doc_id}/file#view=FitH" style="width:100%;height:860px;border:0"></iframe>` : `<p class="muted" style="padding:16px">No PDF yet.</p>`}</div>
+      <div><div class="card"><h2>Checks</h2>
+        ${(r.fixes || []).length ? `<p class="small">Fixed automatically so nothing untrue gets in:</p><ul class="small">${r.fixes.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : `<p class="small">✔ Every bullet is backed by your facts.</p>`}
+        ${(ch.issues || []).length ? `<ul class="small">${ch.issues.map((i) => `<li class="conf">${esc(i)}</li>`).join("")}</ul>` : ""}
+        ${ch.bullets_added ? `<p class="small muted">${ch.bullets_added} of your own facts added, word for word, to fill the page. Check they fit this job.</p>` : ""}
+        ${ch.bullets_cut ? `<p class="small muted">${ch.bullets_cut} lowest-priority bullet(s) cut to fit one page.</p>` : ""}
+        ${(r.matched || []).length ? `<p class="small"><b>Matches:</b> ${r.matched.map((k) => `<span class="badge b-ok">${esc(k)}</span>`).join(" ")}</p>` : ""}
+        ${(r.missing || []).length ? `<p class="small"><b>Not on your resume (you don't have facts for these):</b> ${r.missing.map((k) => `<span class="badge b-unclear">${esc(k)}</span>`).join(" ")}</p>
+          <div class="actionbar" style="margin-top:4px"><button class="sm" id="rsIdeas">Get project ideas for these gaps</button><span class="tiny muted">Ideas for small projects you could build, so these become true.</span></div>` : ""}</div>
+      <div class="card"><h2>LaTeX</h2><p class="small muted">${locked ? "Locked: this is exactly what you sent." : "Edit and recompile if you want to change a word. Saved as a new version."}</p>
+        <textarea id="rsTex" style="min-height:420px;font:11.5px var(--mono)" ${locked ? "readonly" : ""}>${esc(r.tex)}</textarea>
+        ${locked ? "" : `<div class="actionbar"><button id="rsCompile">Recompile</button><span id="rsOut" class="small"></span></div>`}</div></div></div>`;
+  $("#rsNew").onclick = () => { studio.cur = null; localStorage.removeItem("jr.draft"); pageStudio(); };
+  if ($("#rsIdeas")) $("#rsIdeas").onclick = () => { coachIdeas(r.missing.slice(0, 12)); studio.tab = "grow"; pageStudio(); };
+  if ($("#rsCompile")) $("#rsCompile").onclick = async () => {
+    $("#rsOut").textContent = "Compiling…";
+    try { studio.cur = await post(`/api/tailor/${r.tex_doc_id}/compile`, { tex: $("#rsTex").value }); studioResult(el, studio.cur); }
+    catch (e) { $("#rsOut").textContent = e.message; }
+  };
+  if ($("#rsApplied")) $("#rsApplied").onclick = () => {
+    const m = modal(`<h2>Record this application</h2><p class="small muted">Saves the job as Applied in your Pipeline and locks this resume to it (it can't be edited afterwards). Nothing is sent anywhere.</p>
+      <div class="form-grid"><label class="field"><span>Company</span><input id="apCo" value="${esc(r.company)}"></label><label class="field"><span>Job title</span><input id="apTi" value="${esc(r.title)}"></label>
+      <label class="field" style="grid-column:1/-1"><span>Job link</span><input id="apUrl" value="${esc(r.url || "")}"></label></div>
+      <div class="actionbar" style="justify-content:flex-end"><button id="apNo">Cancel</button><button class="primary" id="apYes">Save as applied</button></div>`);
+    $("#apNo", m).onclick = () => m.remove();
+    $("#apYes", m).onclick = async () => {
+      try { await post(`/api/tailor/${r.tex_doc_id}/applied`, { company: $("#apCo", m).value, title: $("#apTi", m).value, url: $("#apUrl", m).value });
+        m.remove(); toast("Saved: applied with this resume", "ok"); studio.cur = await api(`/api/tailor/${r.tex_doc_id}`); studioResult(el, studio.cur); }
+      catch (e) { toast(e.message, "err"); }
+    };
+  };
+}
+async function studioHistory(el) {
+  const rows = await api("/api/tailor");
+  if (!rows.length) { el.innerHTML = empty("No tailored resumes yet", "Tailor one from a job description and it shows up here."); return; }
+  el.innerHTML = `<div class="card" style="padding:0"><table><tr><th>Job</th><th>Created</th><th>Model</th><th>PDF</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr>
+    ${rows.map((r) => `<tr><td><b>${esc(r.title)}</b><div class="small muted">${esc(r.company)}</div></td><td class="small">${fmtDate(r.created)}</td><td class="small">${esc(r.model || "Claude Opus 5.5")}${r.cost != null ? `<div class="tiny muted">${money(r.cost)}</div>` : ""}</td>
+      <td>${r.compiled ? (r.pages === 1 ? '<span class="badge b-ok">1 page</span>' : `<span class="badge b-no">${r.pages} pages</span>`) : '<span class="badge b-unclear">.tex only</span>'}</td>
+      <td>${r.applied_at ? `<span class="badge b-violet">${esc(r.stage || "Applied")}</span> <span class="small muted">${fmtDate(r.applied_at)}</span>` : '<span class="small muted">not applied</span>'}</td>
+      <td class="nowrap"><button class="sm" data-open="${r.tex_doc_id}">Open</button>${r.status === "submitted" ? "" : ` <button class="sm" data-del="${r.tex_doc_id}">Delete</button>`}</td></tr>`).join("")}</table></div>`;
+  $$("[data-open]", el).forEach((b) => (b.onclick = async () => { studio.cur = await api(`/api/tailor/${b.dataset.open}`); studio.tab = "tailor"; pageStudio(); }));
+  $$("[data-del]", el).forEach((b) => (b.onclick = async () => { if (!confirm("Delete this draft resume?")) return; await api(`/api/tailor/${b.dataset.del}`, { method: "DELETE" }); studioHistory(el); }));
+}
+async function studioFacts(el) {
+  const f = await api("/api/facts");
+  const on = f.entries.reduce((n, e) => n + e.facts.filter((x) => x.on).length, 0);
+  el.innerHTML = `<div class="card"><p class="small">These are the only things the AI may say about you. <b>${on}</b> facts are ticked. Unticked facts are never used —
+      they start unticked when your old resumes disagree with each other or with your skills profile (e.g. Docker, C#, Java), or appear in only one version. Tick anything that's true.</p>
+      <div class="actionbar"><label class="field" style="flex:1"><span>Your website (shown as "Portfolio" at the top of new resumes)</span>
+        <input id="ctWeb" type="url" placeholder="https://yourname.com" value="${esc(f.website)}"></label><button class="sm" id="ctWebGo">Save</button></div>
+      <details class="small"><summary>Add an experience or project</summary><div class="form-grid" style="margin-top:8px">
+        <label class="field"><span>Type</span><select id="neSec"><option value="project">Project</option><option value="experience">Experience</option></select></label>
+        <label class="field"><span>Title</span><input id="neTi"></label><label class="field"><span>Organization</span><input id="neOrg"></label>
+        <label class="field"><span>Dates</span><input id="neDa" placeholder="Jan 2026 – Present"></label><label class="field"><span>Role / tech line</span><input id="neSub"></label></div>
+        <button id="neGo">Add</button></details></div>
+    ${f.entries.map((e) => `<div class="card"><div class="page-head" style="margin:0 0 6px"><div><h2 style="margin:0">${esc(e.title)}</h2>
+        <p class="small muted">${esc(e.section === "experience" ? "Experience" : "Project")} · ${esc(e.org)} · ${esc(e.dates)} · ${e.facts.filter((x) => x.on).length}/${e.facts.length} ticked</p>${e.note ? `<p class="small conf">${esc(e.note)}</p>` : ""}</div></div>
+      ${e.facts.map((x) => `<div class="fact ${x.on ? "" : "off"}"><input type="checkbox" aria-label="Use this fact" data-tog="${e.id}|${x.id}" ${x.on ? "checked" : ""}>
+        <div style="flex:1"><div contenteditable="true" class="ftxt" data-ed="${e.id}|${x.id}">${esc(x.text)}</div>
+        <div class="small muted">${esc(x.source)}${x.note ? ` · <span class="conf">${esc(x.note)}</span>` : ""}</div></div>
+        <button class="sm" data-rm="${e.id}|${x.id}" title="Delete">✕</button></div>`).join("")}
+      <div class="actionbar"><input id="nf-${e.id}" placeholder="Add a true fact about this…" style="flex:1"><button class="sm" data-add="${e.id}">Add</button></div>
+      <div class="actionbar" style="margin-top:2px"><button class="sm" data-cw="${e.id}">✍ Write facts with AI</button>
+        <button class="sm" data-cr="${e.id}" ${e.facts.some((x) => x.on) ? "" : "disabled"}>✨ Suggest stronger wording</button></div>
+      <div class="coach" data-co="${e.id}"></div></div>`).join("")}`;
+  const ids = (s) => s.split("|");
+  $$("[data-tog]", el).forEach((c) => (c.onchange = async () => { const [a, b] = ids(c.dataset.tog); await patch(`/api/facts/${a}/${b}`, { on: c.checked }); c.closest(".fact").classList.toggle("off", !c.checked); }));
+  $$("[data-ed]", el).forEach((d) => { const orig = d.textContent; d.onblur = async () => { if (d.textContent.trim() === orig.trim()) return; const [a, b] = ids(d.dataset.ed); await patch(`/api/facts/${a}/${b}`, { text: d.textContent }); toast("Fact saved", "ok"); }; });
+  $$("[data-rm]", el).forEach((b) => (b.onclick = async () => { if (!confirm("Delete this fact?")) return; const [a, c] = ids(b.dataset.rm); await api(`/api/facts/${a}/${c}`, { method: "DELETE" }); studioFacts(el); }));
+  $$("[data-add]", el).forEach((b) => (b.onclick = async () => { const t = $(`#nf-${b.dataset.add}`).value; try { await post(`/api/facts/${b.dataset.add}`, { text: t }); studioFacts(el); } catch (e) { toast(e.message, "err"); } }));
+  $("#ctWebGo").onclick = async () => { try { const r = await api("/api/contact/website", { method: "PUT", body: JSON.stringify({ website: $("#ctWeb").value }) });
+    $("#ctWeb").value = r.website; toast(r.website ? "Website saved. New resumes will show it." : "Website removed", "ok"); } catch (e) { toast(e.message, "err"); } };
+  $("#neGo").onclick = async () => { try { const r = await post("/api/facts", { section: $("#neSec").value, title: $("#neTi").value, org: $("#neOrg").value, dates: $("#neDa").value, subtitle: $("#neSub").value });
+    if (studio.writeFor === "new") studio.writeFor = r.id; studioFacts(el); } catch (e) { toast(e.message, "err"); } };
+  if (studio.writeFor === "new") { $("#neTi").closest("details").open = true; $("#neTi").value = studio.newTitle || ""; $("#neTi").focus(); }
+  $$("[data-cw]", el).forEach((b) => (b.onclick = () => { studio.writeFor = studio.writeFor === b.dataset.cw ? null : b.dataset.cw; coachRender(b.dataset.cw); }));
+  $$("[data-cr]", el).forEach((b) => (b.onclick = () => coachRewrite(b.dataset.cr)));
+  f.entries.forEach((e) => coachRender(e.id));
+  if (studio.writeFor && studio.writeFor !== "new") $(`[data-co="${studio.writeFor}"]`)?.scrollIntoView({ block: "center" });
+}
+
+// ---------------- Close the gaps: gap report, project ideas, fact writer, stronger wording ----------------
+studio.coach = JSON.parse(localStorage.getItem("jr.coach") || "{}");  // {entry_id: {write?: result, rewrite?: result}}
+const coachSave = () => localStorage.setItem("jr.coach", JSON.stringify(studio.coach));
+const coachModel = () => localStorage.getItem("jr.coachModel") || "";
+const coachBusy = (kind, eid) => BG.tasks.find((t) => t.kind === kind && t.status === "running" && (!eid || t.entry === eid));
+async function coachModelPicker() {
+  let mm; try { mm = await studioModels(); } catch (e) { return ""; }
+  const cur = coachModel() || mm.default;
+  return `<label class="field" style="margin:0;min-width:280px"><span>AI model for suggestions</span><select id="coModel">${mm.models.map((m) =>
+    `<option value="${m.id}" ${m.id === cur ? "selected" : ""} ${m.available ? "" : "disabled"}>${esc(m.label)}${m.available ? "" : " (add key)"}</option>`).join("")}</select></label>`;
+}
+function coachPickerWire() { if ($("#coModel")) $("#coModel").onchange = (e) => localStorage.setItem("jr.coachModel", e.target.value); }
+function coachIdeas(terms) {
+  if (coachBusy("ideas")) return toast("Project ideas are already being written");
+  bgStart("ideas", "Project ideas for your gaps", "/api/coach/ideas", { terms, model: coachModel() });
+}
+async function studioGrow(el) {
+  el.innerHTML = '<div class="card muted small"><span class="spin"></span> Finding gaps…</div>';
+  const [g, saved, picker] = await Promise.all([api("/api/coach/gaps"), api("/api/coach/ideas"), coachModelPicker()]);
+  const busy = coachBusy("ideas");
+  el.innerHTML = `<div class="card"><h2 style="margin-top:0">What jobs ask for that your facts don't cover yet</h2>
+      <p class="small muted">Built from the "not on your resume" lists of your tailored resumes, counted across your ${g.open_jobs} open jobs (many postings only show a short summary, so job counts run low). Free — no AI.
+        Close a gap by building something real, then add it in Your facts. The AI never adds these to a resume by itself.</p>
+      ${g.gaps.length ? `<table><tr><th><span class="sr-only">Actions</span></th><th>Skill or requirement</th><th>Open jobs asking</th><th>Missing from your resumes</th></tr>
+        ${g.gaps.map((x, i) => `<tr><td><input type="checkbox" class="gpick" value="${esc(x.term)}" ${i < 6 ? "checked" : ""} aria-label="Pick ${esc(x.term)}"></td>
+          <td><b>${esc(x.term)}</b>${x.job_examples.length ? `<div class="tiny muted">e.g. ${esc(x.job_examples.join(" · "))}</div>` : ""}</td>
+          <td>${x.jobs}</td><td>${x.resumes}${x.examples.length ? `<div class="tiny muted">${esc(x.examples.join(" · "))}</div>` : ""}</td></tr>`).join("")}</table>`
+      : `<p class="small">No gaps yet. Tailor a few resumes first: each one notes what the job wanted that your facts couldn't back up.</p>`}
+      <div class="actionbar" style="flex-wrap:wrap">${picker}<button class="primary" id="grGo" ${busy || !g.gaps.length ? "disabled" : ""}>${busy ? "Writing ideas…" : "Get project ideas for the ticked gaps"}</button>
+        <span class="small muted">${busy ? "Working in the background — you can leave this page." : "One AI call, usually a few cents."}</span></div></div>
+    ${saved.map((s, n) => n === 0 ? coachIdeasCard(s) : `<details class="card"><summary class="small"><b>Earlier ideas</b> · ${fmtDate(s.created_at)} · ${esc((s.gaps || []).slice(0, 5).join(", "))}</summary>${coachIdeasCard(s, true)}</details>`).join("")}`;
+  coachPickerWire();
+  if ($("#grGo")) $("#grGo").onclick = () => {
+    const terms = $$(".gpick:checked", el).map((x) => x.value);
+    if (!terms.length) return toast("Tick at least one gap", "err");
+    coachIdeas(terms); studioGrow(el);
+  };
+  $$("[data-build]", el).forEach((b) => (b.onclick = () => {
+    const [eid, title] = [b.dataset.build, b.dataset.title];
+    studio.writeFor = eid || "new"; studio.newTitle = title; studio.tab = "facts"; pageStudio();
+  }));
+}
+function coachIdeasCard(s, inner) {
+  const ideas = s.ideas || [];
+  return `<div class="${inner ? "" : "card"}">${inner ? "" : `<h2 style="margin-top:0">Project ideas</h2>`}
+    <p class="small muted">For: ${esc((s.gaps || []).join(", "))} · ${fmtDate(s.created_at)}${s.run ? ` · ${esc(s.run.model_label)} · ${money(s.run.cost)}` : ""}</p>
+    <div class="ideas">${ideas.map((i) => `<div class="idea"><h3>${esc(i.title)}</h3>
+      <p class="small">${i.gaps_covered.map((x) => `<span class="badge b-acc">${esc(x)}</span>`).join(" ")} <span class="muted">· ${esc(i.effort)}${i.builds_on_title ? ` · extends <b>${esc(i.builds_on_title)}</b>` : " · new project"}</span></p>
+      <p class="small">${esc(i.why)}</p>
+      <ol class="small">${i.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+      <p class="small"><b>What you could honestly write once it's done</b> <span class="muted">(fill the [brackets] with what you measure)</span></p>
+      <ul class="small">${i.proof.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+      <button class="sm" data-build="${esc(i.builds_on)}" data-title="${esc(i.title)}">I built this — turn it into facts</button></div>`).join("") || '<p class="small muted">No ideas came back. Try again.</p>'}</div></div>`;
+}
+function coachWrite(eid) {
+  const d = $(`[data-cwd="${eid}"]`).value.trim();
+  if (d.length < 20) return toast("Describe what you did in a sentence or two first", "err");
+  studio.coach[eid] = { ...(studio.coach[eid] || {}), draft: d, write: null }; coachSave();
+  bgStart("facts_write", "Writing facts from your description", "/api/coach/write-facts", { entry_id: eid, description: d, model: coachModel() }, { entry: eid, quiet: true });
+  coachRender(eid);
+}
+function coachRewrite(eid) {
+  if (coachBusy("facts_rewrite", eid)) return;
+  const jd = (studioDraft().jd || "").trim();
+  const useJd = jd.length > 200 && confirm("Tune the wording to the job description in the Tailor tab?\n\nOK = yes · Cancel = general improvements");
+  studio.coach[eid] = { ...(studio.coach[eid] || {}), rewrite: null }; coachSave();
+  bgStart("facts_rewrite", "Suggesting stronger wording", "/api/coach/rewrite", { entry_id: eid, jd: useJd ? jd : "", model: coachModel() }, { entry: eid, quiet: true });
+  coachRender(eid);
+}
+function coachRender(eid) {
+  const box = $(`[data-co="${eid}"]`); if (!box) return;
+  const c = studio.coach[eid] || {}, wb = coachBusy("facts_write", eid), rb = coachBusy("facts_rewrite", eid);
+  const probs = (p) => (p.length ? `<div class="conf tiny">⚠ ${esc(p.join("; "))}. Edit it so it's true, or skip it.</div>` : "");
+  let h = "";
+  if (studio.writeFor === eid || wb || c.write) {
+    h += `<div class="cbox"><b class="small">Describe what you did, in your own words</b>
+      <p class="tiny muted">Rough notes are fine: what you built, the tools, who used it, any numbers you know. The AI only rewrites what you say — it won't add numbers or tools.</p>
+      <textarea data-cwd="${eid}" style="min-height:90px" placeholder="e.g. Added a GitHub Actions pipeline to my job app that runs 72 tests and deploys to Vercel on every push. Deploys used to take me about 10 minutes by hand, now 2.">${esc(c.draft || "")}</textarea>
+      <div class="actionbar"><button class="sm primary" data-cwgo="${eid}" ${wb ? "disabled" : ""}>${wb ? "Writing…" : "Write facts"}</button>${wb ? '<span class="spin"></span>' : ""}</div>`;
+    if (c.write) {
+      h += (c.write.facts || []).map((x, i) => `<div class="sugg"><textarea aria-label="Suggested fact ${i + 1} (edit before adding)" data-wt="${eid}|${i}" data-orig="${esc(x.text)}" data-bad="${x.problems.length ? 1 : 0}">${esc(x.text)}</textarea>${probs(x.problems)}
+        <div class="actionbar" style="margin:4px 0 0"><button class="sm" data-wadd="${eid}|${i}">Add to my facts</button><button class="sm ghost" data-wskip="${eid}|${i}">Skip</button></div></div>`).join("")
+        || '<p class="small muted">No facts came back. Add more detail and try again.</p>';
+      if ((c.write.questions || []).length) h += `<div class="small"><b>Make them stronger:</b> add answers to your description above and write again.<ul>${c.write.questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ul></div>`;
+      if (c.write.run) h += `<p class="tiny muted">${esc(c.write.run.model_label)} · ${money(c.write.run.cost)}</p>`;
+    }
+    h += "</div>";
+  }
+  if (rb) h += `<div class="cbox small"><span class="spin"></span> Looking for stronger wording…</div>`;
+  else if (c.rewrite) {
+    const rw = c.rewrite.rewrites || [];
+    h += `<div class="cbox"><div class="page-head" style="margin:0"><b class="small">Stronger wording (${rw.length})</b><button class="sm ghost" data-rclose="${eid}">Close</button></div>
+      ${rw.map((x, i) => `<div class="sugg"><div class="diff-del small">${esc(x.original)}</div><textarea aria-label="Suggested rewrite ${i + 1} (edit before using)" data-rt="${eid}|${i}" data-orig="${esc(x.text)}" data-bad="${x.problems.length ? 1 : 0}">${esc(x.text)}</textarea>
+        <div class="tiny muted">${esc(x.why)}</div>${probs(x.problems)}
+        <div class="actionbar" style="margin:4px 0 0"><button class="sm" data-ruse="${eid}|${i}">Use this</button><button class="sm ghost" data-rskip="${eid}|${i}">Keep mine</button></div></div>`).join("")
+        || '<p class="small muted">Your facts here are already strong — nothing to improve.</p>'}
+      ${c.rewrite.run ? `<p class="tiny muted">${esc(c.rewrite.run.model_label)} · ${money(c.rewrite.run.cost)}</p>` : ""}</div>`;
+  }
+  box.innerHTML = h;
+  const ids = (s) => { const [a, b] = s.split("|"); return [a, +b]; };
+  const okText = (ta) => (ta.dataset.bad === "1" && ta.value.trim() === ta.dataset.orig.trim() ? (toast("Edit this one first so it only says what's true", "err"), null) : ta.value.trim());
+  $$("[data-cwgo]", box).forEach((b) => (b.onclick = () => coachWrite(eid)));
+  $$("[data-cwd]", box).forEach((ta) => (ta.oninput = () => { studio.coach[eid] = { ...(studio.coach[eid] || {}), draft: ta.value }; coachSave(); }));
+  const drop = (kind, i) => { c[kind][kind === "write" ? "facts" : "rewrites"].splice(i, 1); coachSave(); coachRender(eid); };
+  $$("[data-wskip]", box).forEach((b) => (b.onclick = () => drop("write", ids(b.dataset.wskip)[1])));
+  $$("[data-rskip]", box).forEach((b) => (b.onclick = () => drop("rewrite", ids(b.dataset.rskip)[1])));
+  $$("[data-wadd]", box).forEach((b) => (b.onclick = async () => {
+    const i = ids(b.dataset.wadd)[1], text = okText($(`[data-wt="${eid}|${i}"]`, box)); if (!text) return;
+    try { await post(`/api/facts/${eid}`, { text, source: "ai" }); toast("Added to your facts", "ok"); drop("write", i); studioFacts($("#sxBody")); } catch (e) { toast(e.message, "err"); }
+  }));
+  $$("[data-ruse]", box).forEach((b) => (b.onclick = async () => {
+    const i = ids(b.dataset.ruse)[1], text = okText($(`[data-rt="${eid}|${i}"]`, box)); if (!text) return;
+    try { await patch(`/api/facts/${eid}/${c.rewrite.rewrites[i].fact_id}`, { text, source: "ai" }); toast("Fact updated", "ok"); drop("rewrite", i); studioFacts($("#sxBody")); } catch (e) { toast(e.message, "err"); }
+  }));
+  $$("[data-rclose]", box).forEach((b) => (b.onclick = () => { delete c.rewrite; coachSave(); coachRender(eid); }));
+}
+BG.handlers.ideas = (t) => { if (studio.tab === "grow" && $("#grGo")) { t.seen = true; bgSave(); bgRender(); studioGrow($("#sxBody")); } };
+for (const kind of ["facts_write", "facts_rewrite"]) {
+  BG.handlers[kind] = (t, result) => {
+    if (t.status === "done" && result) {
+      studio.coach[t.entry] = { ...(studio.coach[t.entry] || {}), [kind === "facts_write" ? "write" : "rewrite"]: result }; coachSave();
+      if (!$(`[data-co="${t.entry}"]`)) toast(kind === "facts_write" ? "New facts are ready in Your facts" : "Wording suggestions are ready in Your facts", "ok");
+    }
+    coachRender(t.entry);
+  };
+}
+
+// ---------------- Bank editor (advanced) ----------------
+async function pageBank() {
+  const b = await api("/api/bank");
+  const cands = await api("/api/bank/candidates");
+  const bank = b.bank;
+  $("#main").innerHTML = `${pageHead("Bank editor (advanced)", "Import old resumes and edit the raw bank. For everyday use, go to Resume Studio.", `<a class=\"small\" href=\"#studio\">← Resume Studio</a>`)}
+    ${!b.pdflatex ? `<div class="banner">No LaTeX compiler found, so resumes are saved as .tex only. Install BasicTeX or MacTeX (or run scripts/fetch_tectonic.sh).</div>` : ""}
+    <div class="grid"><div class="card stat"><div class="muted small">Approved bullets in bank</div><div class="n">${b.approved_variants}</div></div>
+      <div class="card stat"><div class="muted small">Waiting for review</div><div class="n">${b.candidate_counts.pending || 0}</div></div>
+      <div class="card stat"><div class="muted small">Experiences / projects</div><div class="n">${bank.entries.length}</div></div></div>
+    <div class="card"><h2>1 · Set up / import</h2>
+      <p class="small">Start from your best finished .tex resume (it also becomes the LaTeX template). Then add older resumes (PDF or .tex) as candidates to review.</p>
+      <div class="filters"><label class="field"><span>Finished .tex resume</span><input type="file" id="bsFile" accept=".tex"></label><button class="primary" id="bsGo" style="align-self:flex-end">Set up bank</button></div>
+      <div class="filters"><label class="field"><span>Older resumes (choose several)</span><input type="file" id="imFiles" accept=".pdf,.tex" multiple></label><button id="imGo" style="align-self:flex-end">Import as candidates</button><span id="imOut" class="small" style="align-self:flex-end"></span></div>
+      ${state.status?.mode === "cloud" ? "" : `<details class="small"><summary>Or use a path on this Mac (e.g. a whole folder)</summary><div class="filters" style="margin-top:8px"><input id="imPath" style="width:420px" placeholder="/Users/you/Documents/old-resumes"><button id="imPathGo">Import folder</button></div></details>`}</div>
+    <div class="card"><h2>2 · Review candidates (${cands.groups.length} groups)</h2>
+      <p class="small muted">Near-duplicates are grouped: approving one rejects its siblings. <span class="t2">Trust 2</span> = finished .tex, <span class="t3">trust 3</span> = older resumes (unverified). Only approved text is ever used.</p>
+      ${[...new Set(cands.groups.flatMap((g) => g.items.filter((i) => i.trust <= 2).map((i) => i.source)))].map((src) => `<button data-do="approveSource" data-a="${esc(src)}">Approve all conflict-free bullets from ${esc(src)}</button>`).join(" ")}
+      <div id="candList">${cands.groups.slice(0, 60).map((g) => `<div class="group"><div class="small"><b>${esc(g.entry_title)}</b></div>
+        ${g.items.map((i) => `<div class="cand"><textarea id="ct${i.id}">${esc(i.text)}</textarea>
+          <div class="small"><span class="${i.trust <= 2 ? "t2" : "t3"}">trust ${i.trust}</span> · ${esc(i.source)} · ${esc((i.tags || []).join(", "))}</div>
+          ${(i.conflicts || []).map((c) => `<div class="conf">⚠️ ${esc(c)}</div>`).join("")}
+          <select id="ce${i.id}"><option value="" ${g.entry_id ? "" : "selected"}>— choose experience/project —</option>${cands.entries.map((e) => `<option value="${e.id}" ${e.id === g.entry_id ? "selected" : ""}>${esc(e.title)}</option>`).join("")}</select>
+          <button class="primary" data-do="candAct" data-a="${i.id}" data-b="approve">Approve</button> <button data-do="candAct" data-a="${i.id}" data-b="reject">Reject</button></div>`).join("")}</div>`).join("") || '<p class="small muted">Nothing to review.</p>'}</div></div>
+    <div class="card"><h2>3 · Bank (edit directly)</h2>
+      <p class="small muted">Edit facts, claims to avoid, skill lines and bullet variants. ${state.status?.mode === "local" ? "Saved to content_bank/bank.yaml (local, not in git)." : "Saved in your database."}</p>
+      <textarea id="bankYaml" style="min-height:360px;font:12px ui-monospace,monospace"></textarea><p><button class="primary" id="bankSave">Save bank</button> <span id="bankOut" class="small"></span></p></div>
+    <div class="card"><h2>4 · Writing-model bake-off</h2><div id="bake"></div></div>`;
+  const upload = async (files, mode) => { const fd = new FormData(); [...files].forEach((f) => fd.append("files", f)); fd.append("mode", mode);
+    const r = await fetch("/api/bank/upload", { method: "POST", body: fd, headers: { "X-JR": "1" } }); const j = await r.json(); if (!r.ok) throw new Error(j.detail || "Upload failed"); return j; };
+  $("#bsGo").onclick = async () => { if (!$("#bsFile").files.length) return toast("Choose your .tex file first", "err");
+    try { const r = await upload($("#bsFile").files, "setup"); toast(`Bank set up: ${r.entries} entries, ${r.candidates} bullets to review`, "ok"); pageBank(); } catch (e) { toast(e.message, "err"); } };
+  if ($("#imPathGo")) $("#imPathGo").onclick = async () => { $("#imOut").textContent = "Importing…"; try { const r = await post("/api/bank/import", { path: $("#imPath").value.trim() }); $("#imOut").textContent = `${r.candidates} new candidates from ${r.files.length} files`; pageBank(); } catch (e) { $("#imOut").textContent = e.message; } };
+  $("#imGo").onclick = async () => { if (!$("#imFiles").files.length) return toast("Choose one or more files", "err"); $("#imOut").textContent = "Importing…";
+    try { const r = await upload($("#imFiles").files, "import"); toast(`${r.candidates} new candidates from ${r.files.length} files`, "ok"); pageBank(); } catch (e) { $("#imOut").textContent = e.message; } };
+  $("#bankYaml").value = (await api("/api/bank/yaml")).yaml;
+  $("#bankSave").onclick = async () => { try { await api("/api/bank/yaml", { method: "PUT", body: JSON.stringify({ yaml: $("#bankYaml").value }) }); $("#bankOut").textContent = "Saved"; } catch (e) { $("#bankOut").textContent = e.message; } };
+  bakeoffPanel($("#bake"));
+}
+async function candAct(id, a) {
+  try { await post(`/api/bank/candidates/${id}/${a}`, a === "approve" ? { text: $(`#ct${id}`).value, entry_id: $(`#ce${id}`).value } : {}); pageBank(); } catch (e) { alert(e.message); }
+}
+async function approveSource(src) { const r = await post("/api/bank/approve-source", { path: src }); alert(`${r.approved} approved`); pageBank(); }
+async function bakeoffPanel(el) {
+  const s = await api("/api/bakeoff");
+  const st = (await api("/api/settings")).settings.writing;
+  el.innerHTML = `<p class="small">Current writing model: <b>${esc(st.provider)} / ${esc(st.model)}</b>. The bake-off runs rewrite proposals for up to 10 jobs in your pipeline on each model whose key is set (about $3–5), then you vote blind.</p>
+    <button id="bkRun">Run bake-off on my pipeline jobs</button>
+    ${s.table ? `<table style="margin-top:8px"><tr><th>Model</th><th>Score</th><th>Claim-fail rate</th><th>Keyword hits</th><th>Your votes</th><th>Errors</th><th><span class="sr-only">Actions</span></th></tr>
+      ${s.table.map((t) => `<tr><td>${esc(t.model)}</td><td>${t.score}</td><td>${t.claim_fail_rate}</td><td>${t.keyword_hits}</td><td>${t.votes}</td><td>${t.errors}</td>
+        <td><button data-do="chooseModel" data-a="${esc(t.model)}">Use this</button></td></tr>`).join("")}</table>
+      ${s.results.map((r) => `<div class="card small"><b>${esc(r.title)} — ${esc(r.company)}</b> ${r.vote ? `(you picked ${r.vote})` : ""}
+        ${r.outputs.map((o) => `<div class="cand"><b>${o.blind}</b> ${o.error ? `<span class="conf">${esc(o.error)}</span>` : (o.proposals || []).map((p) => `<div>${esc(p.proposed)}${p.problems.length ? ' <span class="conf">(blocked)</span>' : ""}</div>`).join("")}
+          <button data-do="vote" data-a="${s.id}" data-b="${r.job_id}" data-c="${esc(o.blind)}">Best</button></div>`).join("")}</div>`).join("")}` : ""}`;
+  $("#bkRun").onclick = async () => { $("#bkRun").textContent = "Running… (a few minutes)"; try { await post("/api/bakeoff/run", {}); } catch (e) { alert(e.message); } bakeoffPanel(el); };
+}
+async function chooseModel(model) {
+  const s = (await api("/api/settings")).settings.writing;
+  const c = s.candidates.find((x) => x.model === model);
+  await post("/api/bakeoff/choose", { provider: c.provider, model: c.model }); bakeoffPanel($("#bake"));
+}
+
+// ---------------- Prep ----------------
+async function pagePrep() {
+  const apps = (await api("/api/applications")).applications;
+  const jobId = state.prepJob || apps[0]?.job.id;
+  const outs = await api("/api/assist" + (jobId ? `?job_id=${jobId}` : ""));
+  const star = await api("/api/assist?kind=star_bank");
+  $("#main").innerHTML = `${pageHead("Interview prep", "Prep notes built only from the posting and your verified content bank.")}
+    <div class="filters"><select id="pjJob" aria-label="Application to prepare for">${apps.map((a) => `<option value="${a.job.id}" ${a.job.id === jobId ? "selected" : ""}>${esc(a.job.title)} — ${esc(a.job.company)}</option>`).join("")}</select>
+      <input id="pjNotes" placeholder="notes (e.g. 'HackerRank, 90 min, SQL + Python')" style="width:320px"></div>
+    <div class="filters">${[["technical_prep", "Technical prep"], ["behavioral_prep", "Behavioral prep (STAR)"], ["assessment_helper", "Assessment practice plan"], ["networking", "Networking drafts"]].map(([k, l]) => `<button data-k="${k}">${l}</button>`).join("")}
+      <button data-k="star_bank">Rebuild STAR story bank</button> <span id="pjOut" class="small"></span></div>
+    <p class="small muted">Uses the writing model with your job + content-bank facts only. Every line is marked ✔ verified (from the posting or your bank) or 💡 recommendation. Messages are drafts: you send them yourself.</p>
+    <div id="pjList">${outs.concat(star.slice(0, 1)).map(prepCard).join("") || '<div class="card muted">No prep yet for this job.</div>'}</div>`;
+  $("#pjJob").onchange = (e) => { state.prepJob = +e.target.value; pagePrep(); };
+  $("#main").querySelectorAll("[data-k]").forEach((b) => (b.onclick = async () => {
+    $("#pjOut").textContent = "Working… (up to a minute)";
+    try { await post(`/api/assist/${b.dataset.k}`, { job_id: +$("#pjJob").value || null, notes: $("#pjNotes").value }); state.prepJob = +$("#pjJob").value; pagePrep(); }
+    catch (e) { $("#pjOut").textContent = e.message; }
+  }));
+}
+function prepCard(o) {
+  const c = o.content || {};
+  return `<div class="card prep"><b>${esc(c.title || o.kind)}</b> <span class="small muted">${esc(o.kind)} · ${fmtDate(o.created_at)} · ${esc(o.model || "")}</span>
+    ${(c.sections || []).map((s) => `<h3>${esc(s.heading)}</h3><ul>${(s.items || []).map((i) => `<li><span class="lbl-${i.label}">${LBL[i.label] || ""}</span> ${esc(i.text)} ${i.source && i.source !== "advice" ? `<span class="small muted">(${esc(i.source)})</span>` : ""}</li>`).join("")}</ul>`).join("")}</div>`;
+}
+
+// ---------------- Insights ----------------
+async function pageInsights() {
+  const x = await api("/api/insights");
+  const digests = await api("/api/assist?kind=weekly_digest");
+  const kv = (o) => Object.entries(o).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v ?? "—"}</td></tr>`).join("") || '<tr><td class="muted">no data</td></tr>';
+  $("#main").innerHTML = `${pageHead("Insights", "What's working in your search.")}
+    <div class="grid">${Object.entries(x.totals).map(([k, v]) => `<div class="card stat"><div class="muted small">${k}</div><div class="n">${v}</div></div>`).join("")}</div>
+    <div class="grid">${Object.entries(x.rates).map(([k, v]) => `<div class="card stat"><div class="muted small">${k} rate</div><div class="n">${v == null ? "—" : v + "%"}</div></div>`).join("")}
+      <div class="card stat"><div class="muted small">median days to response</div><div class="n">${x.time_to_response_days.median ?? "—"}</div><div class="small muted">n=${x.time_to_response_days.n}</div></div></div>
+    <div class="split"><div><h2>Funnel by track</h2><table class="funnel"><tr><th>Track</th><th>Saved</th><th>Applied</th><th>Responded</th><th>Interview</th><th>Offer</th></tr>
+      ${Object.entries(x.funnel).map(([t, f]) => `<tr><td>${t}</td>${["saved", "applied", "responded", "interview", "offer"].map((k) => `<td>${f[k] || 0}</td>`).join("")}</tr>`).join("") || '<tr><td class="muted">no data</td></tr>'}</table>
+      <h2>Applications per week</h2><table>${kv(x.per_week)}</table><h2>Per month</h2><table>${kv(x.per_month)}</table></div>
+    <div><h2>By source</h2><table>${kv(x.by_source)}</table><h2>By type</h2><table>${kv(x.by_category)}</table>
+      <h2>Resume versions</h2><table><tr><th>Version</th><th>Uses</th><th>Response rate</th><th><span class="sr-only">Actions</span></th></tr>${x.resume_versions.map((v) => `<tr><td>${esc(v.version)}</td><td>${v.uses}</td><td>${v.rate ?? "—"}%</td><td class="small muted">${esc(v.note)}</td></tr>`).join("") || '<tr><td class="muted" colspan=4>no data</td></tr>'}</table>
+      <h2>Job volume by relevance (cut-off tuning)</h2><table>${kv(x.relevance_bands)}</table></div></div>
+    <h2>Weekly digest</h2><button id="dgRun">Run the digest now</button>
+    ${digests.slice(0, 3).map((d) => `<div class="card small"><b>${fmtDate(d.created_at)}</b> · new relevant ${d.content.new_relevant} · applied ${d.content.applied_this_week}<br>Gaps: ${esc((d.content.gaps || []).map((g) => g.join(" ×")).join(", ") || "none")}
+      ${(d.content.suggestions || []).map((s) => `<div><span class="lbl-recommendation">💡</span> ${esc(s)}</div>`).join("")}</div>`).join("")}`;
+  $("#dgRun").onclick = async () => { await post("/api/assist/weekly_digest", {}); pageInsights(); };
+}
+
+// ---------------- Documents library ----------------
+async function pageDocuments() {
+  const lib = await api("/api/documents?library=true");
+  $("#main").innerHTML = `${pageHead("Documents", "Reusable files: transcript (encrypted), certificates, references, portfolio.")}
+    <div class="card"><b>Add to the reusable library</b><div class="filters" style="margin-top:6px"><input type="file" id="upFile" aria-label="Document to add">
+      <select id="upKind" aria-label="Document kind"><option value="transcript">transcript (🔒 encrypted, never sent to AI)</option><option>certificate</option><option>reference</option><option>portfolio</option><option>other</option></select>
+      <label class="small"><input type="checkbox" id="upEnc"> encrypt</label><button class="primary" id="upGo">Upload</button></div></div>
+    ${lib.length ? `<table><tr><th>Name</th><th>Kind</th><th>Added</th><th><span class="sr-only">Actions</span></th></tr>${lib.map((d) => `<tr><td>${d.encrypted ? "🔒 " : ""}<a href="/api/documents/${d.id}/file" target="_blank">${esc(d.name)}</a></td><td>${esc(d.kind)}</td><td class="small">${fmtDate(d.created_at)}</td>
+      <td><button class="danger" data-do="delDoc" data-a="${d.id}" data-b="${esc(d.name)}">Delete</button></td></tr>`).join("")}</table>` : '<div class="card muted">Library is empty.</div>'}
+    <p class="tiny muted">${state.status?.mode === "local" ? "Files stay on this Mac under documents/." : "Files are stored in your own database."} Nothing is ever submitted anywhere by the app.</p>`;
+  $("#upGo").onclick = async () => {
+    const f = $("#upFile").files[0]; if (!f) return;
+    const fd = new FormData(); fd.append("file", f); fd.append("kind", $("#upKind").value); fd.append("encrypt", $("#upEnc").checked ? "1" : "0");
+    const r = await fetch("/api/documents/upload", { method: "POST", body: fd, headers: { "X-JR": "1" } }); if (!r.ok) alert(await r.text()); pageDocuments();
+  };
+}
+
+// ---------------- Settings extras ----------------
+settingsTabs.advanced = async (el) => {
+  const [{ settings: s }, inv] = await Promise.all([api("/api/settings"), api("/api/inventory")]);
+  const cloud = state.status?.mode === "cloud";
+  el.innerHTML = `
+  <div class="card"><h2>Resume toolchain</h2>${cloud ? '<p class="small muted">On the hosted version these are the names of files uploaded in Resume Studio.</p>' : ""}<div class="kv small">
+    <span>Template .tex</span><input data-sp="latex.template_tex" value="${esc(s.latex.template_tex)}" style="width:100%">
+    <span>Base resume .tex</span><input data-sp="latex.base_resume_tex" value="${esc(s.latex.base_resume_tex)}" style="width:100%">
+    <span>check_resume.py</span><input data-sp="latex.check_script" value="${esc(s.latex.check_script)}" placeholder="path to your checker (optional)" style="width:100%"></div></div>
+  <div class="card"><h2>Writing model</h2><div class="kv small"><span>provider</span><input data-sp="writing.provider" value="${esc(s.writing.provider)}"><span>model</span><input data-sp="writing.model" value="${esc(s.writing.model)}"></div>
+    <p class="small muted">Candidates: ${s.writing.candidates.map((c) => `${c.provider}/${c.model}`).join(", ")}. gemini-4-neon's API id is unconfirmed; the bake-off will report an error if it's wrong.</p></div>
+  <div class="card"><h2>Employer job boards (public APIs)</h2>
+    <textarea id="boards" style="min-height:110px;font:12px ui-monospace,monospace">${esc(JSON.stringify(s.employer_boards, null, 1))}</textarea>
+    <p class="small muted">Each: {"ats":"greenhouse|lever|ashby","token":"board name","company":"Name"}. New boards start with a baseline (no flood of old jobs).</p></div>
+  <div class="card"><h2>Reminder timings</h2><textarea id="remT" style="min-height:90px;font:12px ui-monospace,monospace">${esc(JSON.stringify(s.reminders, null, 1))}</textarea>
+    <label class="small"><input type="checkbox" id="expRem" ${s.export.monthly_reminder ? "checked" : ""}> Monthly export reminder</label></div>
+  <div class="actionbar"><button class="primary" id="saveMore">Save these settings</button></div>
+  <div class="card"><h2>Export everything</h2><p class="small">One passphrase-encrypted archive of the database, content bank, documents and profile. ${s.export.last_export ? "Last export: " + fmtDate(s.export.last_export) : "Never exported."}</p>
+    <div class="filters"><input type="password" id="expPw" placeholder="passphrase (10+ characters)"><button id="expGo">Export</button><span id="expOut" class="small"></span></div></div>
+  <div class="card"><h2>Data inventory</h2><table>${inv.locations.map((l) => `<tr><td>${esc(l.what)}</td><td class="small">${esc(l.where)}</td><td class="small">${l.bytes == null ? "" : (l.bytes / 1024).toFixed(0) + " KB"}</td><td class="small">${esc(l.sensitive)}</td></tr>`).join("")}</table>
+    <p class="small">Sent to AI: ${esc(inv.sent_to_ai)}<br>FileVault: ${esc(inv.filevault)}</p>
+    <details class="small"><summary>Row counts</summary>${inv.tables.map((t) => `${esc(t.table)}: ${t.rows}`).join(" · ")}</details></div>
+  <div class="card"><h2 style="color:var(--bad)">Delete everything</h2><p class="small">Erases jobs, pipeline, documents and the content bank${cloud ? " in the database" : " on this Mac"}. Keeps ${cloud ? "your API keys" : "PROFILE.yaml, Keychain keys and exports"}. Cannot be undone.</p>
+    <div class="filters"><input id="delTxt" placeholder="type DELETE EVERYTHING"><button class="danger" id="delGo">Delete</button></div></div>`;
+  $("#saveMore").onclick = async () => {
+    const p = {}; document.querySelectorAll("[data-sp]").forEach((el) => { const [a, b] = el.dataset.sp.split("."); (p[a] ||= {})[b] = el.value.trim(); });
+    try { p.employer_boards = JSON.parse($("#boards").value); p.reminders = JSON.parse($("#remT").value); } catch (e) { return alert("JSON error: " + e.message); }
+    p.export = { monthly_reminder: $("#expRem").checked };
+    await patch("/api/settings", p); toast("Saved", "ok");
+  };
+  $("#expGo").onclick = async () => {
+    $("#expOut").textContent = "Exporting…";
+    try {
+      const r = await post("/api/export", { passphrase: $("#expPw").value });
+      if (r instanceof Response) {  // hosted: the encrypted file comes straight back as a download
+        const blob = await r.blob(), a = document.createElement("a");
+        a.href = URL.createObjectURL(blob); a.download = (r.headers.get("content-disposition") || "").match(/filename="(.+)"/)?.[1] || "jobradar-export.jrx"; a.click();
+        $("#expOut").textContent = `Downloaded (${(blob.size / 1e6).toFixed(1)} MB). Keep the passphrase safe.`;
+      } else $("#expOut").textContent = `Saved ${r.path} (${(r.bytes / 1e6).toFixed(1)} MB)`;
+    } catch (e) { $("#expOut").textContent = e.message; }
+  };
+  $("#delGo").onclick = async () => { if (!confirm("Really erase all Job Radar data? This cannot be undone.")) return; try { await post("/api/delete-everything", { confirm: $("#delTxt").value }); toast("Deleted."); location.hash = "#today"; } catch (e) { toast(e.message, "err"); } };
+};
+
+Object.assign(pages, { studio: pageStudio, bank: pageBank, prep: pagePrep, insights: pageInsights, documents: pageDocuments });
+route();

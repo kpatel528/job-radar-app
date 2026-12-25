@@ -1,0 +1,108 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 300,
+      "includeFiles": "{app,web,vendor/tectonic/linux-x64,vendor/tectonic/cache}/**",
+      "excludeFiles": "{tests,scripts,data,documents,content_bank,exports,.venv}/**"
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/tick/00",
+      "schedule": "5 0 * * *"
+    },
+    {
+      "path": "/api/cron/tick/01",
+      "schedule": "5 1 * * *"
+    },
+    {
+      "path": "/api/cron/tick/02",
+      "schedule": "5 2 * * *"
+    },
+    {
+      "path": "/api/cron/tick/03",
+      "schedule": "5 3 * * *"
+    },
+    {
+      "path": "/api/cron/tick/04",
+      "schedule": "5 4 * * *"
+    },
+    {
+      "path": "/api/cron/tick/05",
+      "schedule": "5 5 * * *"
+    },
+    {
+      "path": "/api/cron/tick/06",
+      "schedule": "5 6 * * *"
+    },
+    {
+      "path": "/api/cron/tick/07",
+      "schedule": "5 7 * * *"
+    },
+    {
+      "path": "/api/cron/tick/08",
+      "schedule": "5 8 * * *"
+    },
+    {
+      "path": "/api/cron/tick/09",
+      "schedule": "5 9 * * *"
+    },
+    {
+      "path": "/api/cron/tick/10",
+      "schedule": "5 10 * * *"
+    },
+    {
+      "path": "/api/cron/tick/11",
+      "schedule": "5 11 * * *"
+    },
+    {
+      "path": "/api/cron/tick/12",
+      "schedule": "5 12 * * *"
+    },
+    {
+      "path": "/api/cron/tick/13",
+      "schedule": "5 13 * * *"
+    },
+    {
+      "path": "/api/cron/tick/14",
+      "schedule": "5 14 * * *"
+    },
+    {
+      "path": "/api/cron/tick/15",
+      "schedule": "5 15 * * *"
+    },
+    {
+      "path": "/api/cron/tick/16",
+      "schedule": "5 16 * * *"
+    },
+    {
+      "path": "/api/cron/tick/17",
+      "schedule": "5 17 * * *"
+    },
+    {
+      "path": "/api/cron/tick/18",
+      "schedule": "5 18 * * *"
+    },
+    {
+      "path": "/api/cron/tick/19",
+      "schedule": "5 19 * * *"
+    },
+    {
+      "path": "/api/cron/tick/20",
+      "schedule": "5 20 * * *"
+    },
+    {
+      "path": "/api/cron/tick/21",
+      "schedule": "5 21 * * *"
+    },
+    {
+      "path": "/api/cron/tick/22",
+      "schedule": "5 22 * * *"
+    },
+    {
+      "path": "/api/cron/tick/23",
+      "schedule": "5 23 * * *"
+    }
+  ]
+}

@@ -1,0 +1,319 @@
+"""Run orchestration: fetch -> baseline/freshness -> dedup/merge -> score -> top picks -> notifications."""
+from __future__ import annotations
+
+import threading
+from datetime import datetime, timedelta, timezone
+
+from rapidfuzz import fuzz
+from sqlalchemy import select
+
+from . import budget, llm, notify, prefs, scoring
+from .config import TZ, load_profile
+from .db import session_scope
+from .models import AuditLog, Company, Job, JobSource, Run, Source, SourceRun
+from .normalize import canonical_key, norm_company, norm_title, norm_url, requisition_id
+from .settings_store import get_settings
+from .sources.base import RawJob, SourceError
+from .sources.registry import build_adapters, sheet_adapters
+
+WATCHLIST = ["rbc", "td", "bmo", "scotiabank", "cibc", "national bank", "desjardins", "manulife", "sun life", "canada life",
+             "intact", "cpp investments", "otpp", "ontario teachers pension plan", "omers", "hoopp", "cdpq", "bci",
+             "psp investments", "imco", "mackenzie investments", "ci", "wealthsimple", "questrade", "koho", "nuvei",
+             "borrowell", "shopify", "wattpad", "cohere", "ada", "kinaxis", "opentext", "ceridian", "dayforce",
+             "thoughtworks", "deloitte", "kpmg", "ey", "pwc", "accenture"]
+
+_lock = threading.Lock()
+
+
+def _as_utc(d: datetime | None) -> datetime | None:
+    if d is None:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def get_company(s, name: str) -> Company:
+    nn = norm_company(name) or name.lower()
+    c = s.execute(select(Company).where(Company.norm_name == nn)).scalar_one_or_none()
+    if not c:
+        c = Company(name=name, norm_name=nn, watchlist=nn in WATCHLIST)
+        s.add(c)
+        s.flush()
+    return c
+
+
+def find_existing(s, raw: RawJob, company: Company) -> Job | None:
+    js = s.execute(select(JobSource).where(JobSource.source_key == raw.source_key,
+                                           JobSource.source_job_id == raw.source_job_id)).scalar_one_or_none()
+    if js:
+        return js.job
+    key = canonical_key(raw.company, raw.title, raw.url, raw.locations)
+    j = s.execute(select(Job).where(Job.canonical_key == key)).scalar_one_or_none()
+    if j:
+        return j
+    nu = norm_url(raw.url)
+    if nu:
+        j = s.execute(select(Job).where(Job.norm_url == nu)).scalars().first()
+        if j:
+            return j
+    nt = norm_title(raw.title)
+    for cand in s.execute(select(Job).where(Job.company_id == company.id)).scalars():
+        if fuzz.token_sort_ratio(nt, cand.norm_title) >= 93:
+            rl = {norm_title(l) for l in raw.locations}
+            cl = {norm_title(l) for l in (cand.locations or [])}
+            if not rl or not cl or rl & cl or any(fuzz.partial_ratio(a, b) > 85 for a in rl for b in cl):
+                return cand
+    return None
+
+
+def fresh_enough(posted: datetime | None, now: datetime, max_age_hours: int) -> bool:
+    """Posted within the window? A posting with no date is not kept (its age can't be checked).
+    A date with no time (e.g. "2026-12-17") counts as posted at the end of that day (UTC), so yesterday's
+    date-only postings are kept only while that day is inside the window."""
+    if posted is None:
+        return False
+    p = _as_utc(posted)
+    if (p.hour, p.minute, p.second, p.microsecond) == (0, 0, 0, 0):
+        p = p + timedelta(hours=23, minutes=59, seconds=59)
+    return p >= now - timedelta(hours=max_age_hours)
+
+
+def upsert(s, raw: RawJob, run: Run, is_baseline: bool, window_start: datetime | None, now: datetime) -> tuple[Job, bool]:
+    """Returns (job, created_as_new). New = first seen since last success and not baseline."""
+    company = get_company(s, raw.company)
+    job = find_existing(s, raw, company)
+    created = False
+    if job is None:
+        job = Job(company_id=company.id, title=raw.title, norm_title=norm_title(raw.title), locations=raw.locations,
+                  employment_type=raw.employment_type, term=raw.term, posted_at=raw.posted_at, first_seen_at=now,
+                  last_seen_at=now, deadline=raw.deadline, salary_text=raw.salary_text, description=raw.description,
+                  apply_url=raw.url, norm_url=norm_url(raw.url), requisition_id=requisition_id(raw.url),
+                  canonical_key=canonical_key(raw.company, raw.title, raw.url, raw.locations),
+                  sponsorship=raw.sponsorship, verified_source=raw.verified_source, international=raw.international,
+                  first_run_id=run.id)
+        if is_baseline:
+            # Baseline: record as seen; only jobs posted inside the first-run window are shown as new.
+            # (same rule as intake: a date with no time counts as the end of that day)
+            job.is_new = bool(window_start and fresh_enough(raw.posted_at, now, max(1, round((now - window_start).total_seconds() / 3600))))
+        else:
+            job.is_new = True
+        s.add(job)
+        s.flush()
+        created = job.is_new
+    else:
+        job.last_seen_at = now
+        if job.status == "closed" and not raw.source_key.startswith("sheet:"):  # an old row in a sheet isn't news
+            job.status, job.reopened, job.is_new, job.first_run_id = "open", True, True, run.id
+            created = True
+        # enrich with better data from other sources
+        if raw.description and len(raw.description or "") > len(job.description or ""):
+            job.description = raw.description
+        if raw.verified_source and not job.verified_source:
+            job.verified_source = True
+            if raw.url:
+                job.apply_url = raw.url
+        job.deadline = job.deadline or raw.deadline
+        job.salary_text = job.salary_text or raw.salary_text
+        job.posted_at = job.posted_at or raw.posted_at
+        if raw.sponsorship and not job.sponsorship:
+            job.sponsorship = raw.sponsorship
+    exists = s.execute(select(JobSource).where(JobSource.source_key == raw.source_key,
+                                               JobSource.source_job_id == raw.source_job_id)).scalar_one_or_none()
+    if not exists:
+        s.add(JobSource(job_id=job.id, source_key=raw.source_key, source_job_id=raw.source_job_id,
+                        source_url=raw.source_url or raw.url, baseline=is_baseline))
+    return job, created
+
+
+def job_dict(j: Job) -> dict:
+    return {"title": j.title, "company": j.company.name if j.company else "", "locations": j.locations or [],
+            "description": j.description, "employment_type": j.employment_type, "sponsorship": j.sponsorship,
+            "posted_at": _as_utc(j.posted_at), "deadline": j.deadline, "verified_source": j.verified_source,
+            "international": j.international, "watchlist": bool(j.company and j.company.watchlist),
+            "extraction": j.extraction or {}, "curated_entry": _curated(j)}
+
+
+def _curated(j: Job) -> bool:
+    """True when a curated new-grad / internship list (the GitHub Simplify-format lists) published this job."""
+    from sqlalchemy.orm import object_session
+    s = object_session(j)
+    if s is None or j.id is None:
+        return False
+    keys = s.execute(select(JobSource.source_key).where(JobSource.job_id == j.id)).scalars().all()
+    return any(k.startswith("github:") for k in keys)  # not jobright: its "new grad" means 0-2 years
+
+
+def apply_score(j: Job, profile: dict, settings: dict) -> None:
+    r = scoring.score_job(job_dict(j), profile, settings)
+    j.track, j.relevance, j.eligibility = r["track"], r["relevance"], r["eligibility"]
+    j.eligibility_reasons, j.priority, j.flags, j.breakdown = r["eligibility_reasons"], r["priority"], r["flags"], r["breakdown"]
+
+
+def run_pipeline(kind: str = "manual", adapters=None, now: datetime | None = None, use_ai: bool = True) -> dict:
+    if not _lock.acquire(blocking=False):
+        return {"status": "busy", "message": "A run is already in progress"}
+    try:
+        return _run(kind, adapters or build_adapters(), now or datetime.now(timezone.utc), use_ai)
+    finally:
+        _lock.release()
+
+
+def sync_sheets(now: datetime | None = None) -> dict:
+    """Copy the rows Job Radar doesn't have yet from the shared job sheets."""
+    with session_scope() as s:
+        ads = sheet_adapters(get_settings(s))
+    return run_pipeline("sheets", ads, now) if ads else {"status": "off", "new": 0}
+
+
+def _run(kind, adapters, now, use_ai) -> dict:
+    profile = load_profile()
+    with session_scope() as s:
+        settings = get_settings(s)
+        run = Run(kind=kind, started_at=now)
+        s.add(run)
+        s.flush()
+        run_id = run.id
+    stats = {"sources": {}, "new": 0, "seen": 0, "errors": 0}
+    for ad in adapters:
+        with session_scope() as s:
+            settings = get_settings(s)
+            run = s.get(Run, run_id)
+            src = s.execute(select(Source).where(Source.key == ad.key)).scalar_one_or_none()
+            if not src:
+                src = Source(key=ad.key, kind=ad.kind)
+                s.add(src)
+                s.flush()
+            if not src.enabled:
+                continue
+            sheet = ad.kind == "public_sheet"  # copied whole: every row that isn't here yet, whatever its posting date
+            is_baseline = src.baseline_taken_at is None and not sheet
+            last = _as_utc(src.last_success_at)
+            overlap = timedelta(hours=settings["freshness"]["overlap_hours"])
+            since = (now - timedelta(hours=settings["freshness"]["first_run_hours"])) if is_baseline or last is None else (last - overlap)
+            sr = SourceRun(run_id=run_id, source_key=ad.key, started_at=now)
+            s.add(sr)
+            s.flush()
+            if ad.kind == "theirstack":  # paid per job returned: don't buy the ones already stored
+                known = s.execute(select(JobSource.source_job_id).where(
+                    JobSource.source_key.like("theirstack:%"), JobSource.seen_at >= now - timedelta(days=4))).scalars().all()
+                settings = {**settings, "_known_ids": known}
+            try:
+                raws = ad.fetch(since, settings)
+            except SourceError as e:
+                sr.status, sr.error, sr.finished_at = "failed", str(e)[:500], datetime.now(timezone.utc)
+                stats["errors"] += 1
+                stats["sources"][ad.key] = {"status": "failed", "error": str(e)[:200]}
+                notify.queue(s, settings, "system", f"srcfail:{ad.key}:{now.date()}:{now.hour}",
+                             f"⚠️ Source **{ad.key}** failed: {str(e)[:300]}", ping=True)
+                continue
+            new = 0
+            seen_keys = set()
+            max_age = int(settings["freshness"].get("max_age_hours") or 24)
+            wants = prefs.wants(settings)
+            if sheet:
+                have = set(s.execute(select(JobSource.source_job_id).where(JobSource.source_key == ad.key)).scalars())
+                raws = [r for r in raws if r.source_job_id not in have]
+            too_old = 0 if sheet else sum(1 for r in raws if not fresh_enough(r.posted_at, now, max_age))
+            raws = [r for r in raws if (sheet or fresh_enough(r.posted_at, now, max_age)) and prefs.matches(r, wants)]
+            for raw in raws:
+                k = (raw.source_key, raw.source_job_id)
+                if k in seen_keys:
+                    continue
+                seen_keys.add(k)
+                _, created = upsert(s, raw, run, is_baseline, since if is_baseline else None, now)
+                new += int(created)
+            if ad.kind == "theirstack" and raws:
+                budget.record(s, "data", 0.0, f"theirstack {len(raws)} credits")
+            sr.status, sr.items_seen, sr.items_new, sr.finished_at = "success", len(raws), new, datetime.now(timezone.utc)
+            if src.baseline_taken_at is None:
+                src.baseline_taken_at = now
+            src.last_success_at = now
+            stats["sources"][ad.key] = {"status": "success", "seen": len(raws), "new": new, "baseline": is_baseline,
+                                        "skipped_old": too_old}
+            stats["new"] += new
+            stats["seen"] += len(raws)
+    # ---- score + AI + top picks + notify ----
+    with session_scope() as s:
+        settings = get_settings(s)
+        run = s.get(Run, run_id)
+        new_jobs = s.execute(select(Job).where(Job.first_run_id == run_id, Job.is_new.is_(True))).scalars().all()
+        unscored = s.execute(select(Job).where(Job.relevance.is_(None))).scalars().all()
+        for j in {*new_jobs, *unscored}:
+            apply_score(j, profile, settings)
+        ai_note = None
+        if use_ai and llm.available():
+            # extraction only for new, eligible-looking jobs with real descriptions, best first
+            cand = sorted([j for j in new_jobs if j.track and j.eligibility != "no" and (j.description or "") and len(j.description) > 200
+                           and not j.extraction], key=lambda j: -(j.relevance or 0))[:60]
+            try:
+                for j in cand:
+                    ex = llm.extract(s, settings, j.title, j.company.name, j.description)
+                    if ex:
+                        j.extraction = ex
+                        apply_score(j, profile, settings)
+            except (budget.BudgetExceeded, budget.NeedsConfirmation) as e:
+                ai_note = f"AI skipped: {e}"
+        tops = scoring.pick_top([{"id": j.id, "track": j.track, "relevance": j.relevance or 0, "eligibility": j.eligibility,
+                                  "flags": j.flags or []} for j in new_jobs if not j.dismissed and not j.international],
+                                settings) if kind != "sheets" else []  # a sheet sync doesn't replace the search's top picks
+        top_jobs = [s.get(Job, i) for i in tops]
+        for j in top_jobs:
+            j.top_pick_run_id = run_id
+        if use_ai and llm.available() and not ai_note:
+            prof = llm.public_profile(profile)
+            try:
+                for j in top_jobs[: settings["ai"]["explanations_per_run"]]:
+                    if not j.explanation:
+                        ex = llm.explain(s, settings, prof, f"{j.title} at {j.company.name}\nLocations: {j.locations}\n{j.description or ''}")
+                        if ex:
+                            j.explanation = ex
+            except (budget.BudgetExceeded, budget.NeedsConfirmation) as e:
+                ai_note = f"AI skipped: {e}"
+        _queue_run_notifications(s, settings, run_id, kind, now, top_jobs, new_jobs)
+        _budget_alerts(s, settings, now)
+        run.finished_at = datetime.now(timezone.utc)
+        run.status = "success" if stats["errors"] == 0 else ("partial" if stats["seen"] else "failed")
+        stats["top_picks"] = len(top_jobs)
+        stats["ai_note"] = ai_note
+        run.stats = stats
+        s.add(AuditLog(kind=f"run:{kind}", detail={"run_id": run_id, **{k: v for k, v in stats.items() if k != "sources"}}))
+    with session_scope() as s:
+        notify.deliver_due(s)
+    return {"run_id": run_id, "status": "ok", **stats}
+
+
+def _queue_run_notifications(s, settings, run_id, kind, now, top_jobs, new_jobs):
+    local = now.astimezone(TZ)
+    by = {"A": 0, "B": 0, "C": 0}
+    for j in top_jobs:
+        by[j.track] = by.get(j.track, 0) + 1
+    high = sum(1 for j in top_jobs if j.priority == "High")
+    lines = [f"**{local:%a %b %d %H:%M} run** — {len(new_jobs)} new jobs, **{len(top_jobs)} top picks** "
+             f"({by['A']} quant · {by['B']} SWE/data · {by['C']} IT), {high} high priority"]
+    for j in top_jobs[:20]:
+        lines.append(f"• [{j.relevance:.0f}] {j.title} — {j.company.name} ({', '.join(j.locations[:1])}) <{j.apply_url}>")
+    if top_jobs or new_jobs:
+        from .discord_bot import top_picks_selects
+        notify.queue(s, settings, "top-picks", f"run:{run_id}", "\n".join(lines), selects=top_picks_selects(top_jobs))
+    urgent = [j for j in new_jobs if j.eligibility == "ok" and not ({"Suspicious", "Likely scam"} & set(j.flags or []))
+              and not j.international and ((j.relevance or 0) >= settings["cutoffs"]["urgent"] or j.priority == "High")]
+    if len(urgent) > 5:
+        notify.queue(s, settings, "urgent", f"urgent-group:{run_id}",
+                     "🔥 " + f"{len(urgent)} high-priority jobs:\n" + "\n".join(
+                         f"• [{j.relevance:.0f}] {j.title} — {j.company.name} <{j.apply_url}>" for j in urgent[:15]), ping=True)
+    else:
+        for j in urgent:
+            from .discord_bot import job_buttons
+            notify.queue(s, settings, "urgent", f"urgent:{j.id}",
+                         f"🔥 [{j.relevance:.0f}] **{j.title}** — {j.company.name} ({', '.join(j.locations[:2])})\n<{j.apply_url}>", ping=True,
+                         buttons=job_buttons(j, settings.get("public_url", "")))
+    for j in urgent:
+        j.notified_at = now
+
+
+def _budget_alerts(s, settings, now):
+    st = budget.status(s, settings)
+    for pct_key, label in (("pct_total", "total"), ("pct_ai", "AI"), ("pct_data", "data")):
+        for level in (50, 80, 100):
+            if st[pct_key] >= level:
+                notify.queue(s, settings, "system", f"budget:{label}:{level}:{now:%Y-%m}",
+                             f"💸 Budget: {label} spending at {st[pct_key]}% of the monthly cap", ping=level >= 80)

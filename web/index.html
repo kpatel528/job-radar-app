@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Job Radar</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css?v=16">
+<script src="/static/theme.js?v=1"></script>
+</head>
+<body>
+<a class="skip" href="#main" id="skip">Skip to content</a>
+<div class="shell">
+  <nav id="side" aria-label="Main">
+    <div class="brand"><span class="logo" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 7.5A4.5 4.5 0 1 0 16.5 12"/><path d="M13.5 10.5 20 4"/></svg></span>Job Radar</div>
+    <div class="nav-group">Find</div>
+    <a class="nav" href="#today" data-page="today" data-icon="home">Today<span class="count" id="cnt-today" hidden></span></a>
+    <a class="nav" href="#jobs" data-page="jobs" data-icon="search">Jobs</a>
+    <a class="nav" href="#add" data-page="add" data-icon="plus">Add / Import</a>
+    <div class="nav-group">Apply</div>
+    <a class="nav" href="#pipeline" data-page="pipeline" data-icon="columns">Pipeline<span class="count" id="cnt-pipe" hidden></span></a>
+    <a class="nav" href="#studio" data-page="studio" data-icon="file">Resume Studio<span class="count" id="cnt-studio" hidden></span></a>
+    <a class="nav" href="#documents" data-page="documents" data-icon="folder">Documents</a>
+    <div class="nav-group">Grow</div>
+    <a class="nav" href="#prep" data-page="prep" data-icon="target">Interview prep</a>
+    <a class="nav" href="#insights" data-page="insights" data-icon="chart">Insights</a>
+    <div class="nav-group">System</div>
+    <a class="nav" href="#runs" data-page="runs" data-icon="activity">Runs</a>
+    <a class="nav" href="#settings" data-page="settings" data-icon="sliders">Settings<span class="count" id="cnt-settings" hidden></span></a>
+    <div class="side-foot">
+      <button id="runBtn" class="primary block">Run search now</button>
+      <div id="runState" class="tiny muted"></div>
+      <div class="row"><span class="mode-pill grow" id="modePill"><span class="dot"></span>…</span>
+        <button class="icon ghost" id="themeBtn" title="Toggle dark mode" aria-label="Toggle dark mode"></button>
+        <button class="icon ghost" id="logoutBtn" title="Log out" aria-label="Log out" hidden></button></div>
+    </div>
+  </nav>
+  <div class="main-col">
+    <header class="topbar">
+      <button class="icon ghost" id="hamb" aria-label="Menu"></button>
+      <div class="crumb" id="crumb">Today</div>
+      <label class="search"><span id="searchIc"></span><input id="gsearch" placeholder="Search jobs…" aria-label="Search jobs"><span class="kbd">⌘K</span></label>
+    </header>
+    <main id="main" tabindex="-1"></main>
+  </div>
+</div>
+<div id="scrim"></div>
+<aside id="drawer" aria-label="Details"></aside>
+<div id="palette" role="dialog" aria-label="Command palette"><div class="box"><input id="palIn" placeholder="Go to a page, run an action, or search jobs…"><ul id="palList"></ul></div></div>
+<div id="bgTray" hidden aria-live="polite"></div>
+<div id="toasts" aria-live="polite"></div>
+<script src="/static/app.js?v=16"></script>
+<script src="/static/studio.js?v=17"></script>
+</body>
+</html>

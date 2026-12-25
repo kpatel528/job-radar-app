@@ -1,0 +1,13 @@
+# Server dependencies (used by Vercel and by the Mac). Mac-only extras are in requirements-mac.txt.
+anthropic
+apscheduler>=3.10,<4
+cryptography
+fastapi
+httpx
+psycopg[binary]>=3.2
+pypdf==7.4.0
+python-multipart==0.0.34
+pyyaml
+rapidfuzz
+sqlalchemy>=2
+tzdata

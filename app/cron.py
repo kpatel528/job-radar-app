@@ -1,0 +1,140 @@
+"""Cloud scheduling. Vercel Cron (Hobby plan: each cron runs once a day, ±59 min) calls /api/cron/tick at many
+hours of the day; each tick works out what is due, so a late or doubled call is harmless."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+
+from . import db, notify, tenancy
+from .config import TZ
+from .models import Run, Setting
+from .settings_store import get_settings
+
+MARKS = "cron_marks"
+
+
+def _marks(s) -> tuple[Setting, dict]:
+    row = s.get(Setting, (tenancy.current(), MARKS))
+    if not row:
+        row = Setting(user_id=tenancy.current(), key=MARKS, value={})
+        s.add(row)
+    return row, dict(row.value or {})
+
+
+def _u(d):
+    return d if d is None or d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def due_run_slot(s, settings, now: datetime) -> str | None:
+    """A main-run slot that passed in the last 3 hours with no run started since it."""
+    local = now.astimezone(TZ)
+    starts = [_u(r.started_at) for r in s.execute(select(Run).where(Run.kind.not_in(["sheets", "quick-add"]))).scalars()]
+    for hm in settings["schedule"]["main_runs"]:
+        h, m = map(int, hm.split(":"))
+        slot = local.replace(hour=h, minute=m, second=0, microsecond=0)
+        if slot <= local < slot + timedelta(hours=3):
+            if not any(st >= slot.astimezone(timezone.utc) - timedelta(minutes=5) for st in starts):
+                return hm
+    return None
+
+
+def sheets_due(now: datetime | None = None, force: bool = False) -> dict | None:
+    """Sync the job sheets if one of today's times passed in the last 5 hours and wasn't done yet. The slot is marked before
+    the work starts, so the extension and the hourly timer never both do it; a failed sync is tried again."""
+    from .pipeline import sync_sheets
+
+    now = now or datetime.now(timezone.utc)
+    local = now.astimezone(TZ)
+    with db.session_scope() as s:
+        settings = get_settings(s)
+        if not settings.get("public_sheet", True):
+            return None
+        due = None
+        for hm in settings["sheet_sync"]["times"]:
+            h, m = map(int, hm.split(":"))
+            slot = local.replace(hour=h, minute=m, second=0, microsecond=0)
+            if slot <= local < slot + timedelta(hours=5):
+                due = f"{local:%Y-%m-%d} {hm}"
+        row, marks = _marks(s)
+        if not force and (due is None or marks.get("sheets") == due):
+            return None
+        before = marks.get("sheets")
+        if due:
+            row.value = {**marks, "sheets": due}
+    out = sync_sheets(now)
+    if due and (out.get("status") != "ok" or out.get("errors")):
+        with db.session_scope() as s:
+            row, marks = _marks(s)
+            row.value = {**marks, "sheets": before}
+    return out
+
+
+def tick(now: datetime | None = None, run_searches: bool = True) -> dict:
+    """One tick for every active account (the owner first). One account's failure never stops the others."""
+    from .models import User
+
+    with db.session_scope() as s:
+        uids = [tenancy.OWNER] + [u for u in s.execute(select(User.id).where(User.id != tenancy.OWNER,
+                                                                         User.disabled.is_(False)).order_by(User.id)).scalars()]
+        from . import security
+        security.prune(s)
+    out: dict = {}
+    for uid in uids:
+        with tenancy.acting_as(uid):
+            try:
+                out[str(uid)] = _tick_one(now, run_searches)
+            except Exception as e:  # noqa: BLE001
+                out[str(uid)] = {"error": str(e)[:200]}
+    return out if len(uids) > 1 else out[str(tenancy.OWNER)]
+
+
+def _tick_one(now: datetime | None = None, run_searches: bool = True) -> dict:
+    from . import assist, liveness, reminders
+    from .pipeline import run_pipeline
+
+    now = now or datetime.now(timezone.utc)
+    local = now.astimezone(TZ)
+    out: dict = {"at": local.isoformat()}
+    with db.session_scope() as s:
+        settings = get_settings(s)
+        slot = due_run_slot(s, settings, now) if run_searches else None
+    if slot:
+        out["search"] = run_pipeline("scheduled").get("status")
+        out["slot"] = slot
+    if run_searches:
+        sheets = sheets_due(now)
+        if sheets:
+            out["sheets"] = {"status": sheets.get("status"), "new": sheets.get("new")}
+    with db.session_scope() as s:
+        settings = get_settings(s)
+        row, marks = _marks(s)
+        today = local.date().isoformat()
+        if local.hour >= 9 and marks.get("liveness") != today:
+            out["liveness"] = liveness.run_checks(s, settings)
+            marks["liveness"] = today
+        dg = settings["digest"]
+        week = f"{local:%G-W%V}"
+        if local.strftime("%a").lower()[:3] == dg["day"] and local.hour >= int(dg["time"][:2]) and marks.get("digest") != week:
+            try:
+                assist.weekly_digest(s, settings)
+            except Exception as e:  # noqa: BLE001
+                out["digest_error"] = str(e)[:200]
+            marks["digest"] = week
+        month = f"{local:%Y-%m}"
+        if settings["export"].get("monthly_reminder") and local.day == 1 and local.hour >= 10 and marks.get("export") != month:
+            notify.queue(s, settings, "reminders", f"export:{month}",
+                         "🗄️ Monthly reminder: Settings → Export everything (there are no automatic backups).")
+            marks["export"] = month
+        out["reminders_new"] = reminders.generate(s, settings)
+        out["reminders_sent"] = reminders.deliver(s, settings)
+        marks["last_tick"] = now.isoformat()
+        row.value = marks
+    with db.session_scope() as s:
+        out["delivered"] = notify.deliver_due(s)
+    return out
+
+
+def last_tick(s) -> str | None:
+    row = s.get(Setting, (tenancy.current(), MARKS))
+    return (row.value or {}).get("last_tick") if row else None

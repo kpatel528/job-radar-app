@@ -1,0 +1,9 @@
+snapshots:
+  - name: jobs_status_history
+    description: Type-2 history of each posting's status and eligibility, so "when did it close?" can be answered later.
+    relation: ref('stg_jobs')
+    config:
+      unique_key: job_id
+      strategy: check
+      check_cols: [status, eligibility, priority]
+      hard_deletes: invalidate

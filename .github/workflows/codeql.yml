@@ -1,0 +1,22 @@
+# Static security analysis of the Python and JavaScript code. Runs on public repositories (free there).
+name: CodeQL
+on:
+  push: {branches: [main]}
+  pull_request:
+  schedule: [{cron: "17 6 * * 1"}]
+permissions:
+  contents: read
+jobs:
+  analyze:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    permissions: {contents: read, security-events: write}
+    strategy:
+      fail-fast: false
+      matrix: {language: [python, javascript-typescript, actions]}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: {persist-credentials: false}
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with: {languages: "${{ matrix.language }}", build-mode: none, queries: security-extended}
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4

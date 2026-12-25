@@ -1,0 +1,299 @@
+"""The browser extension's side of Job Radar: a narrow API it reaches with its own key.
+
+The key only opens /api/ext/*. It can read the apply queue, build and download tailored resumes, note what happened to
+a job, and sync the job sheets. It can't read settings, API keys, facts, the transcript or other documents. Only its
+SHA-256 is stored; making a new key or disconnecting ends the old one at once.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import secrets as pysecrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import or_, select
+
+from . import budget, cron, db, direct, documents, notify, tenancy
+from .models import Application, Document, Job, Setting
+from .settings_store import get_settings
+
+router = APIRouter()
+KEY = "extension"
+PREFIX = "/api/ext/"
+OUTCOMES = ("closed", "needs", "ready", "applied", "skipped", "error")
+
+
+# ---------------- the key ----------------
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def token_user(header: str | None) -> int | None:
+    """The account an "Authorization: Bearer jrx_<uid>_<random>" header belongs to, or None."""
+    m = re.fullmatch(r"Bearer (jrx_(\d{1,9})_[A-Za-z0-9_-]{40,60})", header or "")
+    if not m:
+        return None
+    uid = int(m[2])
+    with tenancy.acting_as(uid), db.session_scope() as s:
+        row = s.get(Setting, (uid, KEY))
+        good = (row.value or {}).get("hash") if row else None
+        if not good or not hmac.compare_digest(good, _hash(m[1])):
+            return None
+        if uid != tenancy.OWNER:
+            from .models import User
+            u = s.get(User, uid)
+            if u is None or u.disabled:
+                return None
+    return uid
+
+
+@router.get("/api/extension")
+def status():
+    with db.session_scope() as s:
+        row = s.get(Setting, (tenancy.current(), KEY))
+        return {"connected": bool(row and row.value.get("hash")), "since": row.value.get("since") if row else None}
+
+
+@router.post("/api/extension/key")
+def new_key():
+    """Shown once. Replaces any earlier key."""
+    uid = tenancy.current()
+    token = f"jrx_{uid}_{pysecrets.token_urlsafe(32)}"
+    with db.session_scope() as s:
+        row = s.get(Setting, (uid, KEY))
+        value = {"hash": _hash(token), "since": datetime.now(timezone.utc).isoformat()}
+        if row:
+            row.value = value
+        else:
+            s.add(Setting(user_id=uid, key=KEY, value=value))
+    return {"key": token}
+
+
+@router.delete("/api/extension/key")
+def drop_key():
+    with db.session_scope() as s:
+        row = s.get(Setting, (tenancy.current(), KEY))
+        if row:
+            row.value = {}
+    return {"connected": False}
+
+
+# ---------------- the queue ----------------
+def _iso(d):
+    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).isoformat() if d else None
+
+
+def _row(j: Job) -> dict:
+    url = j.direct_url or j.apply_url
+    return {"id": j.id, "title": j.title, "company": j.company.name, "locations": j.locations or [], "url": url, "board": direct.is_board(url),
+            "site": direct.host(url).removeprefix("www."), "relevance": j.relevance, "eligibility": j.eligibility, "deadline": j.deadline,
+            "posted_at": _iso(j.posted_at), "international": j.international, "state": j.auto_state, "note": j.auto_note, "at": _iso(j.auto_at),
+            "resume_id": j.auto_resume_id}
+
+
+@router.get(PREFIX + "me")
+def me():
+    return {"ok": True, "sheet_times": _sheet_times()}
+
+
+def _sheet_times() -> list[str]:
+    with db.session_scope() as s:
+        st = get_settings(s)
+        return st["sheet_sync"]["times"] if st.get("public_sheet", True) else []
+
+
+@router.get(PREFIX + "queue")
+def queue(limit: int = 60, abroad: bool = False):
+    """Open jobs that fit, aren't applied to, and weren't already finished or set aside. Canada first, best match first."""
+    today = datetime.now(timezone.utc).date().isoformat()
+    with db.session_scope() as s:
+        busy = select(Application.job_id).where(or_(Application.applied_at.is_not(None), Application.archived.is_(True),
+                                                    Application.stage.not_in(["Saved", "Preparing", "Ready to apply"])))
+        stmt = select(Job).where(Job.dismissed.is_(False), Job.status == "open", Job.eligibility.in_(["ok", "unclear"]), Job.apply_url.is_not(None),
+                                 Job.id.not_in(busy), or_(Job.auto_state.is_(None), Job.auto_state.in_(["needs", "ready", "error"])),
+                                 or_(Job.deadline.is_(None), Job.deadline >= today))
+        if not abroad:
+            stmt = stmt.where(Job.international.is_(False))
+        rows = s.execute(stmt.order_by(Job.international, (Job.eligibility == "ok").desc(), Job.relevance.desc().nulls_last(),
+                                       Job.first_seen_at.desc()).limit(max(1, min(limit, 200)))).scalars().all()
+        return {"jobs": [_row(j) for j in rows]}
+
+
+@router.get(PREFIX + "report")
+def report(days: int = 7):
+    """What the extension did lately: links that were closed or broken, forms waiting, applications sent."""
+    since = datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 60)))
+    with db.session_scope() as s:
+        rows = s.execute(select(Job).where(Job.auto_state.is_not(None), Job.auto_at >= since).order_by(Job.auto_at.desc()).limit(300)).scalars().all()
+        return {"jobs": [_row(j) for j in rows]}
+
+
+def _job(s, job_id: int) -> Job:
+    j = s.get(Job, job_id)
+    if not j:
+        raise HTTPException(404, "That job isn't in Job Radar any more.")
+    return j
+
+
+class JobIn(BaseModel):
+    job_id: int
+
+
+@router.post(PREFIX + "resolve")
+def resolve(body: JobIn):
+    """Where to go for this job. For a job board's link, look for the employer's own posting first."""
+    with db.session_scope() as s:
+        j = _job(s, body.job_id)
+        url, company, title, locs, jd = j.direct_url or j.apply_url, j.company.name, j.title, list(j.locations or []), j.description or ""
+    if direct.is_board(url):
+        hit = direct.find(company, title, locs)
+        if hit and hit.get("url") and not direct.is_board(hit["url"]):
+            url, jd = hit["url"], hit.get("jd") or jd
+            with db.session_scope() as s:
+                j = _job(s, body.job_id)
+                j.direct_url = url
+                if len(jd) > len(j.description or ""):
+                    j.description = jd[:20000]
+    return {"url": url, "board": direct.is_board(url), "site": direct.host(url).removeprefix("www."), "jd": jd if len(jd) >= 600 else ""}
+
+
+# ---------------- resumes ----------------
+class ResumeIn(BaseModel):
+    job_id: int
+    jd: str = Field(default="", max_length=60000)
+    task_id: str | None = None
+    fresh: bool = False
+
+
+def _built(s, job_id: int) -> tuple[Document | None, Document | None]:
+    """The newest one-page resume made for this job in Resume Studio, your hand edits included: (tex, pdf)."""
+    for pdf in s.execute(select(Document).where(Document.kind == "resume").order_by(Document.id.desc()).limit(400)).scalars():
+        m = pdf.meta or {}
+        tex = s.get(Document, m["tex_doc_id"]) if m.get("tex_doc_id") else None
+        if tex and (tex.meta or {}).get("job_id") == job_id and (m.get("checks") or {}).get("pages") == 1:
+            return tex, pdf
+    return None, None
+
+
+@router.post(PREFIX + "resume")
+def resume(body: ResumeIn):
+    """The tailored resume for this job: the one already built for it, else a new one (this uses your AI budget)."""
+    from .routes_studio import TailorIn, tailor_new
+
+    with db.session_scope() as s:
+        j = _job(s, body.job_id)
+        company, title, url = j.company.name, j.title, j.direct_url or j.apply_url or ""
+        if not body.fresh:
+            tex, pdf = _built(s, j.id)
+            if pdf:
+                j.auto_resume_id = tex.id
+                return {"tex_doc_id": tex.id, "pdf_doc_id": pdf.id, "name": pdf.name, "reused": True}
+        jd = body.jd.strip() if len(body.jd.strip()) >= 300 else (j.description or "").strip()
+        if len(jd) > len(j.description or ""):
+            j.description = jd[:20000]
+    try:
+        out = tailor_new(TailorIn(jd=jd, company=company, title=title, url=url, job_id=body.job_id, task_id=body.task_id))
+    except HTTPException as e:
+        if isinstance(e.__cause__, (budget.BudgetExceeded, budget.NeedsConfirmation)):  # tells the extension to stop the whole run
+            raise HTTPException(402, str(e.__cause__)) from e
+        raise
+    if not out.get("pdf_doc_id") or (out.get("checks") or {}).get("pages") != 1:
+        raise HTTPException(422, "The resume didn't come out as one clean page. Open it in Resume Studio.")
+    with db.session_scope() as s:
+        _job(s, body.job_id).auto_resume_id = out["tex_doc_id"]
+        name = s.get(Document, out["pdf_doc_id"]).name
+    return {"tex_doc_id": out["tex_doc_id"], "pdf_doc_id": out["pdf_doc_id"], "name": name, "reused": False,
+            "cost": (out.get("run") or {}).get("cost"), "missing": out.get("missing", [])[:8]}
+
+
+@router.get(PREFIX + "resumes")
+def resumes():
+    """Every one-page resume Resume Studio has built, newest version per company and title. Names only; the files come one at a time."""
+    with db.session_scope() as s:
+        texs = {d.id: d for d in s.execute(select(Document).where(Document.kind == "resume_tex")).scalars()}
+        out, seen = [], set()
+        for pdf in s.execute(select(Document).where(Document.kind == "resume").order_by(Document.id.desc()).limit(600)).scalars():
+            m = pdf.meta or {}
+            tex = texs.get(m.get("tex_doc_id"))
+            if not tex or (m.get("checks") or {}).get("pages") != 1:
+                continue
+            t = tex.meta or {}
+            company, title = t.get("company") or "", t.get("title") or ""
+            key = (company.lower().strip(), title.lower().strip()) if company or title else pdf.name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"id": pdf.id, "name": pdf.name, "company": company, "title": title, "job_id": t.get("job_id"), "at": _iso(pdf.created_at)})
+        return {"resumes": out}
+
+
+@router.get(PREFIX + "resume/{doc_id}")
+def resume_file(doc_id: int):
+    with db.session_scope() as s:
+        d = s.get(Document, doc_id)
+        if not d or d.kind != "resume" or not (d.meta or {}).get("tex_doc_id"):  # only resumes Resume Studio built
+            raise HTTPException(404)
+        return Response(documents.read(d), media_type="application/pdf", headers={"Cache-Control": "no-store"})
+
+
+# ---------------- what happened ----------------
+class OutcomeIn(BaseModel):
+    job_id: int
+    outcome: str
+    note: str = Field(default="", max_length=300)
+
+
+@router.post(PREFIX + "outcome")
+def outcome(body: OutcomeIn):
+    """Note how a job went. "closed" only marks it for the report: the posting itself stays until you decide.
+    "applied" is sent after you submitted the form yourself; it records the application with the exact resume used."""
+    if body.outcome not in OUTCOMES:
+        raise HTTPException(400, "Unknown outcome")
+    now = datetime.now(timezone.utc)
+    with db.session_scope() as s:
+        j = _job(s, body.job_id)
+        j.auto_state, j.auto_note, j.auto_at = body.outcome, body.note or None, now
+        if body.outcome == "closed":
+            j.last_checked_at, j.check_result = now, "maybe_closed"
+        tex_id = j.auto_resume_id if body.outcome == "applied" else None
+    if body.outcome == "applied":
+        if tex_id:
+            from .routes_studio import AppliedIn, tailor_applied
+            tailor_applied(tex_id, AppliedIn())
+        else:
+            from .main import already_applied
+            already_applied(body.job_id)
+    return {"ok": True}
+
+
+class SummaryIn(BaseModel):
+    run: str = Field(pattern=r"^[A-Za-z0-9-]{8,64}$")
+
+
+@router.post(PREFIX + "summary")
+def summary(body: SummaryIn):
+    """End of a run: one Discord message with the closed or broken links and what is waiting."""
+    since = datetime.now(timezone.utc) - timedelta(hours=12)
+    with db.session_scope() as s:
+        rows = s.execute(select(Job).where(Job.auto_at >= since, Job.auto_state.is_not(None)).order_by(Job.auto_at.desc())).scalars().all()
+        by = {o: [j for j in rows if j.auto_state == o] for o in OUTCOMES}
+        lines = [f"**Apply run** — {len(by['ready'])} ready to submit, {len(by['needs'])} need you, {len(by['applied'])} applied, "
+                 f"{len(by['closed'])} closed, {len(by['error'])} not working"]
+        lines += [f"🚪 Closed: {j.title} — {j.company.name}" for j in by["closed"][:12]]
+        lines += [f"⚠️ Not working: {j.title} — {j.company.name} ({j.auto_note or 'no details'})" for j in by["error"][:8]]
+        if rows:
+            notify.queue(s, get_settings(s), "system", f"apply-run:{body.run}", "\n".join(lines))
+    with db.session_scope() as s:
+        notify.deliver_due(s)
+    return {k: len(v) for k, v in by.items()}
+
+
+@router.post(PREFIX + "sync-sheets")
+def sync_sheets(force: bool = False):
+    """Called at the sync times while the browser is open; the hourly cloud timer covers the times it isn't."""
+    r = cron.sheets_due(force=force)
+    return {"ran": bool(r), "new": (r or {}).get("new", 0), "status": (r or {}).get("status", "not due")}

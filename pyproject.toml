@@ -1,0 +1,38 @@
+[project]
+name = "job-radar"
+version = "1.0.0"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 160
+target-version = "py312"
+extend-exclude = ["vendor", "analytics"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "S", "UP", "I"]
+ignore = [
+  "E501",            # long lines are allowed (formatter not enforced)
+  "B008",            # FastAPI's Depends()/Query() defaults
+  "S101",            # assert in tests
+  "S311",            # random is not used for security
+  "UP017",           # datetime.UTC style
+  "E741",            # short names like l in comprehensions
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "B"]
+"scripts/*" = ["S"]
+
+[tool.pytest.ini_options]
+addopts = "-q -W ignore"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["app/discord_gateway.py"]
+
+[tool.coverage.report]
+skip_empty = true
+
+[tool.bandit]
+exclude_dirs = ["tests", "vendor", ".venv"]
