@@ -31,6 +31,10 @@ LAYOUTS = {
 }
 
 
+# These sheets put the employer's job number after the title: "Data Intern (R-0000195589)", "Intern (Req 1591)".
+_NUMBER = re.compile(r"\s*\((?:(?:req|job id)\.?\s*#?\s*)?(?:JR|R)?[-_ ]?\d{4,}\)\s*$", re.I)
+
+
 def _date(s: str):
     try:
         return datetime.strptime(s.strip()[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
@@ -75,10 +79,12 @@ class PublicSheet(SourceAdapter):
             closes = re.search(r"\d{4}-\d{2}-\d{2}", g("deadline"))
             if closes and closes[0] < today:
                 continue  # already closed
-            intern = re.search(r"intern|co-?op|summer|\bmonth|\bmo\b", f"{g('type')} {title}", re.I)
+            about = f"{g('type')} {title}"
+            intern = re.search(r"intern|co-?op|summer|student", about, re.I) or (
+                re.search(r"\bmonth|\bmo\b", about, re.I) and not re.search(r"contract", about, re.I))
             out.append(RawJob(
                 source_key=self.key, source_job_id=(g("id") or norm_url(link) or f"{company}|{title}|{g('location')}")[:400],
-                company=company, title=title, url=link or None,
+                company=company, title=_NUMBER.sub("", title) or title, url=link or None,
                 locations=[g("location")] if g("location") else [], posted_at=_date(g("posted")),
                 employment_type="internship" if intern else "fulltime", deadline=closes[0] if closes else None, term=g("term") or None,
                 verified_source=bool(re.search(r"workday|greenhouse|company site", g("source"), re.I)),

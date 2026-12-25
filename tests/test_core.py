@@ -148,6 +148,7 @@ def test_remote_inside_the_us_is_not_a_canadian_job():
     from app.geo import us_only
     assert us_only(["United States", "Remote"]) and us_only(["Columbia, South Carolina, United States", "Remote"])
     assert us_only(["Remote in USA"]) and us_only(["New York, NY"])
+    assert not us_only(["Toronto, Ontario, CA"]) and not us_only(["Saint-Aubert, Québec, CA"]) and us_only(["Ontario, CA"])
     for home in (["Remote"], [], ["Remote, Canada (LATAM, Canada, USA)"], ["New York, NY", "Toronto, ON"], ["Edmonton, AB, CA"],
                  ["Toronto, ON, CA, M5H 0A9"], ["Remote, worldwide"]):
         assert not us_only(home), home

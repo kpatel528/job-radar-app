@@ -67,7 +67,14 @@ def find_existing(s, raw: RawJob, company: Company) -> Job | None:
                 return cand
     nt = norm_title(raw.title)
     bare, period = split_period(raw.title)
+
+    def other_opening(cand: Job) -> bool:
+        """Two requisition numbers on one Workday site are two openings, however alike the titles ("4 Months", "8 Months")."""
+        crid = requisition_id(cand.apply_url)
+        return bool(host and rid and crid and crid != rid and workday_host(cand.apply_url) == host)
     for cand in s.execute(select(Job).where(Job.company_id == company.id)).scalars():
+        if other_opening(cand):
+            continue
         cbare, cperiod = split_period(cand.title)
         # "Developer Intern" and "Developer Intern (May 2027)" are one job; (Summer 2027) and (Fall 2027) are two.
         one_period = bool(period) != bool(cperiod) and fuzz.token_sort_ratio(bare, cbare) >= 97
@@ -235,7 +242,9 @@ def _run(kind, adapters, now, use_ai) -> dict:
                 have = set(s.execute(select(JobSource.source_job_id).where(JobSource.source_key == ad.key)).scalars())
                 raws = [r for r in raws if r.source_job_id not in have]
             too_old = 0 if sheet else sum(1 for r in raws if not fresh_enough(r.posted_at, now, max_age))
-            raws = [r for r in raws if (sheet or fresh_enough(r.posted_at, now, max_age)) and prefs.matches(r, wants)]
+            # Someone picked every row of a sheet by hand, so the job words don't apply to it. Its places, levels and left-out words do.
+            fits = {**wants, "title_terms": []} if sheet and wants else wants
+            raws = [r for r in raws if (sheet or fresh_enough(r.posted_at, now, max_age)) and prefs.matches(r, fits)]
             for raw in raws:
                 k = (raw.source_key, raw.source_job_id)
                 if k in seen_keys:

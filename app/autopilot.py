@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from . import budget, cron, db, direct, documents, notify, tenancy
 from .models import Application, Document, Job, Setting
@@ -109,7 +109,7 @@ def _sheet_times() -> list[str]:
 @router.get(PREFIX + "queue")
 def queue(limit: int = 60, abroad: bool = False, order: str = "best"):
     """Open jobs that fit, aren't applied to, and weren't already finished or set aside. Canada first, best match first;
-    order=newest puts the latest posted first, so a long list never leaves out a fresh job."""
+    order=newest puts the latest posted first (by when it was found, if no date is given), so a long list never leaves out a fresh job."""
     today = datetime.now(timezone.utc).date().isoformat()
     with db.session_scope() as s:
         busy = select(Application.job_id).where(or_(Application.applied_at.is_not(None), Application.archived.is_(True),
@@ -119,9 +119,9 @@ def queue(limit: int = 60, abroad: bool = False, order: str = "best"):
                                  or_(Job.deadline.is_(None), Job.deadline >= today))
         if not abroad:
             stmt = stmt.where(Job.international.is_(False))
-        newest = [Job.posted_at.desc().nulls_last()] if order == "newest" else []
+        newest = [func.coalesce(Job.posted_at, Job.first_seen_at).desc()] if order == "newest" else []
         rows = s.execute(stmt.order_by(*newest, Job.international, (Job.eligibility == "ok").desc(), Job.relevance.desc().nulls_last(),
-                                       Job.first_seen_at.desc()).limit(max(1, min(limit, 500)))).scalars().all()
+                                       Job.first_seen_at.desc()).limit(max(1, min(limit, 1000)))).scalars().all()
         return {"jobs": [_row(j) for j in rows]}
 
 

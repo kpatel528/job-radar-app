@@ -52,9 +52,17 @@ DESC_ENTRY = (r"new[- ]?grad|recent(ly)? (graduate|grad)|graduating (in|between|
               r"campus (hire|recruit)|university (graduate|grad) (program|role|position)")
 
 
+# "(4 months)" and "8-16 month" are how long a job lasts, not its level.
+LENGTH = re.compile(r"\b\d+(\s*(-|–|to|/|or)\s*\d+)?[\s-]*(months?|mos?|weeks?|wks?)\b", re.I)
+
+
+def _not_entry(title: str) -> bool:
+    return _has(NOT_ENTRY, LENGTH.sub(" ", title))
+
+
 def maybe_entry(title: str) -> bool:
     """False when the title alone rules a job out (senior, junior, level II...), so its description needn't be fetched."""
-    return _has(STRONG_ENTRY, title) or not (_has(NOT_ENTRY, title) or _has(WEAK_ENTRY, title))
+    return _has(STRONG_ENTRY, title) or not (_not_entry(title) or _has(WEAK_ENTRY, title))
 
 
 def job_level(job: dict, yrs: int | None) -> tuple[bool, str]:
@@ -62,7 +70,7 @@ def job_level(job: dict, yrs: int | None) -> tuple[bool, str]:
     title = (job.get("title") or "").strip()
     desc = job.get("description") or ""
     strong = _has(STRONG_ENTRY, title)
-    if _has(NOT_ENTRY, title) and not strong:
+    if _not_entry(title) and not strong:
         return False, "Senior / lead / manager or level II+ title"
     if job.get("employment_type") == "internship" or strong:
         return True, "Internship / co-op / new-grad title"

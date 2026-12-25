@@ -82,8 +82,8 @@ def test_newest_first_keeps_a_fresh_job_when_the_list_is_cut_short(ext):
     undated = _job("Undated Intern", "https://jobs.lever.co/x/2", relevance=98)
     fresh = _job("Fresh Intern", "https://jobs.lever.co/x/3", relevance=60, posted_at=now - timedelta(hours=2))
     ids = lambda q: [j["id"] for j in ext.get("/api/ext/queue" + q).json()["jobs"]]  # noqa: E731
-    assert ids("?order=newest") == [fresh, old, undated]
-    assert ids("?order=newest&limit=1") == [fresh]
+    assert ids("?order=newest") == [undated, fresh, old]  # no date: placed by when it was found, which is now
+    assert ids("?order=newest&limit=2") == [undated, fresh]
     assert ids("?limit=1") == [old]
 
 
@@ -184,6 +184,34 @@ def test_sheet_sync_adds_only_what_is_missing(monkeypatch):
     assert first["new"] == 1 and again["new"] == 0  # a month-old posting is still copied, and never twice
     with db.session_scope() as s:
         assert len(s.execute(select(Job)).scalars().all()) == 2
+
+
+def test_a_sheet_row_is_kept_without_a_job_word_in_its_title(monkeypatch):
+    """Someone picked these rows by hand. The level rule still hides a senior one, and a length in months isn't a level."""
+    from app.settings_store import update_settings
+    with db.session_scope() as s:
+        update_settings(s, {"job_prefs": {"text": "software", "filters": {"title_terms": ["software"], "countries": ["CA"]}}})
+    site = "https://zorp.wd3.myworkdayjobs.com/x/job/Toronto/"
+    base = {**GTA, "Company": "Zorp", "Location / mode": "Toronto, ON"}
+    sh = PublicSheet("abc", "gta")
+    text = _csv("gta", {**base, "Role": "Consultant Intern (May 2027 - 4 Months) (148594)", "Apply URL": "https://zorp.test/148594"},
+                {**base, "Role": "Business Analyst, Summer 2027 (Co-op) - 4 Months (R260034906)", "Apply URL": site + "BA-4_R260034906-2"},
+                {**base, "Role": "Business Analyst, Summer 2027 (Co-op) - 8 Months (R260031559)", "Apply URL": site + "BA-8_R260031559"},
+                {**base, "Role": "2027 CAE, Summer Risk Analyst (4 months) (R-0000195800)", "Apply URL": site + "Risk_R-0000195800"},
+                {**base, "Role": "Senior Consultant (4 months)", "Apply URL": "https://zorp.test/2"},
+                {**base, "Role": "Consultant Intern, Berlin", "Location / mode": "Berlin, Germany", "Apply URL": "https://zorp.test/3"})
+    monkeypatch.setattr(sh, "fetch", lambda since, st: sh.parse(text, today="2026-12-24"))
+    pipeline.run_pipeline("sheets", [sh], NOON, use_ai=False)
+    with db.session_scope() as s:
+        got = {j.title: j.eligibility for j in s.execute(select(Job)).scalars()}
+    assert got == {"Consultant Intern (May 2027 - 4 Months)": "ok", "Business Analyst, Summer 2027 (Co-op) - 4 Months": "ok",
+                   "Business Analyst, Summer 2027 (Co-op) - 8 Months": "ok", "2027 CAE, Summer Risk Analyst (4 months)": "ok",
+                   "Senior Consultant (4 months)": "no"}
+
+
+def test_a_contract_in_months_is_not_an_internship():
+    rows = PublicSheet("abc", "gta").parse(_csv("gta", {**GTA, "Role": "IT Support Technician (6-Month Contract)", "Term": ""}, {**GTA, "Role": "QA Intern (12-month contract)"}), today="2026-12-24")
+    assert [r.employment_type for r in rows] == ["fulltime", "internship"]
 
 
 def test_sheets_sync_twice_a_day_and_retry_after_a_failure(monkeypatch):

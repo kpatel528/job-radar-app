@@ -13,13 +13,15 @@ GTA_60KM = ["toronto", "mississauga", "markham", "vaughan", "brampton", "richmon
 _US_RX = re.compile(r"\b(United States|USA|U\.S\.A?\.?)\b|,\s*(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|"
                     r"MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b")
 _PROV_RX = re.compile(r",\s*(" + "|".join(PROVINCES) + r")\b")
+# "Toronto, Ontario, CA": here CA is Canada. It takes a town before the province, because Ontario, CA is a city in California.
+_CA_RX = re.compile(r",\s*(" + "|".join([*PROVINCES, *PROVINCES.values(), "québec"]) + r")\s*,\s*CA\b", re.I)
 
 
 def is_canada(loc: str) -> bool:
     l = (loc or "").lower()
     if "canada" in l or re.search(r"\bcan\b", l):
         return True
-    if _PROV_RX.search(loc or ""):
+    if _PROV_RX.search(loc or "") or _CA_RX.search(loc or ""):
         return True
     if _US_RX.search(loc or ""):  # Hamilton, NJ and Vancouver, WA share a name with a Canadian city
         return False
