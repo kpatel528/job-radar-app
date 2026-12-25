@@ -79,3 +79,6 @@ owner's Discord account can use the buttons, and every click is in the audit log
 ## Tests
     .venv/bin/python -m pytest -q                                            # SQLite
     TEST_DATABASE_URL=postgresql+psycopg://… .venv/bin/python -m pytest -q   # Postgres
+
+## Licence
+[MIT](LICENSE)
