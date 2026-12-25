@@ -22,6 +22,7 @@ DEFAULT_SETTINGS: dict = {
     "top_picks_max": 20,
     "schedule": {"main_runs": ["11:00", "18:00"], "international_run": "07:30", "skip_if_manual_within_min": 60},
     "sheet_sync": {"times": ["12:03", "18:00"]},  # copy new rows from the shared job sheets (Toronto time)
+    "email_sync": {"times": ["07:00"], "since": ""},  # read job emails from Gmail (Toronto time); since: first day to import, YYYY-MM-DD
     "freshness": {"first_run_hours": 24, "overlap_hours": 2, "max_age_hours": 24},  # jobs posted longer ago are never kept
     "blocked_places": [],  # "US" and/or "QC": jobs offered only there are never kept
     "entry_level_only": True,  # only internships / co-ops / new-grad roles are eligible

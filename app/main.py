@@ -30,11 +30,13 @@ from . import (
     db,
     documents,
     liveness,
+    mail,
     notify,
     observability,
     ops,
     reminders,
     routes_extra,
+    routes_mail,
     routes_studio,
     runtime,
     scheduler,
@@ -58,6 +60,7 @@ from .models import (
     Document,
     Interview,
     Job,
+    JobEmail,
     JobSource,
     Reminder,
     Run,
@@ -77,6 +80,7 @@ app.include_router(routes_extra.router)
 app.include_router(routes_studio.router)
 app.include_router(autopilot.router)
 app.include_router(observability.router)
+app.include_router(routes_mail.router)
 
 
 @app.on_event("startup")
@@ -195,6 +199,7 @@ def status():
                          "baseline_taken_at": _iso(x.baseline_taken_at)} for x in srcs],
             "schedule": settings["schedule"],
             "reminders_due": reminders.due_list(s, horizon_days=2),
+            "emails_todo": s.execute(select(func.count()).select_from(JobEmail).where(JobEmail.done.is_(False))).scalar(),
             "mode": "cloud" if runtime.CLOUD else ("shared" if runtime.database_url() else "local"),
             "keys_where": secrets.where(), "last_tick": cron.last_tick(s),
             "login": runtime.login_required(),
@@ -352,12 +357,21 @@ def applications(include_archived: bool = False):
         if not include_archived:
             stmt = stmt.where(Application.archived.is_(False))
         out = []
+        # What needs attention: the next open deadline or interview, and the last email that changed something.
+        now, coming, news = datetime.now(timezone.utc), {}, {}
+        for t in s.execute(select(Assessment).where(Assessment.done.is_(False), Assessment.due_at.is_not(None)).order_by(Assessment.due_at)).scalars():
+            coming.setdefault(t.application_id, []).append((_iso(t.due_at), "due"))
+        for i in s.execute(select(Interview).where(Interview.at >= now - timedelta(hours=3)).order_by(Interview.at)).scalars():
+            coming.setdefault(i.application_id, []).append((_iso(i.at), "interview"))
+        for e in s.execute(select(JobEmail).where(JobEmail.application_id.is_not(None), JobEmail.category.in_(["interview", "assessment", "offer", "rejection"]))
+                           .order_by(JobEmail.at)).scalars():
+            news[e.application_id] = {"id": e.id, "category": e.category, "at": _iso(e.at), "done": e.done}
         for a in s.execute(stmt.order_by(Application.updated_at.desc())).scalars():
             contact = json.loads(secrets.decrypt(a.contact_enc)) if a.contact_enc else {}
             out.append({"id": a.id, "job": job_out(a.job), "stage": a.stage, "outcome": a.outcome, "applied_at": _iso(a.applied_at),
                         "notes": a.notes, "contact": contact, "archived": a.archived, "updated_at": _iso(a.updated_at),
-                        "interested": a.interested})
-        return {"applications": out, "stages": STAGES, "outcomes": OUTCOMES}
+                        "interested": a.interested, "mail": news.get(a.id), "next": (lambda c: {"at": c[0], "kind": c[1]} if c else None)(min(coming.get(a.id, []), default=None))})
+        return {"applications": out, "stages": STAGES, "outcomes": OUTCOMES, "gmail": mail.configured()}
 
 
 def _freeze_submitted(s, a: Application):

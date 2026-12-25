@@ -2,7 +2,7 @@
 hours of the day; each tick works out what is due, so a late or doubled call is harmless."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 
@@ -70,6 +70,51 @@ def sheets_due(now: datetime | None = None, force: bool = False) -> dict | None:
     return out
 
 
+def emails_due(now: datetime | None = None, force: bool = False) -> dict | None:
+    """Read the new job emails if one of today's times passed in the last 5 hours and wasn't done yet. Marked before the work
+    starts, like the sheets. A refused sign-in waits for the next day (or the button); any other failure is tried again."""
+    from . import mail
+    from .models import JobEmail
+
+    if not mail.configured():
+        return None
+    now = now or datetime.now(timezone.utc)
+    local = now.astimezone(TZ)
+    with db.session_scope() as s:
+        conf = get_settings(s)["email_sync"]
+        due = None
+        for hm in conf["times"]:
+            h, m = map(int, hm.split(":"))
+            slot = local.replace(hour=h, minute=m, second=0, microsecond=0)
+            if slot <= local < slot + timedelta(hours=5):
+                due = f"{local:%Y-%m-%d} {hm}"
+        row, marks = _marks(s)
+        if not force and (due is None or marks.get("emails") == due):
+            return None
+        before = marks.get("emails")
+        if due:
+            row.value = {**marks, "emails": due}
+        known = set(s.execute(select(JobEmail.message_id)).scalars())
+        last = marks.get("emails_ok")
+        if last:  # two days again, for mail that arrived late
+            since = datetime.fromisoformat(last).astimezone(TZ).date() - timedelta(days=2)
+        else:
+            since = date.fromisoformat(conf["since"]) if conf.get("since") else local.date() - timedelta(days=7)
+    try:
+        messages = mail.fetch(since, known)
+        with db.session_scope() as s:
+            out = {"status": "ok", **mail.ingest(s, messages)}
+            row, marks = _marks(s)
+            full = len(messages) >= mail.MAX_PER_SYNC  # more is waiting: start from the same day next time
+            row.value = {**marks, "emails_ok": last if full else now.isoformat(), "emails_error": None}
+    except mail.MailError as e:
+        out = {"status": "error", "message": str(e)}
+        with db.session_scope() as s:
+            row, marks = _marks(s)
+            row.value = {**marks, "emails_error": str(e), "emails": marks.get("emails") if e.login else before}
+    return out
+
+
 def tick(now: datetime | None = None, run_searches: bool = True) -> dict:
     """One tick for every active account (the owner first). One account's failure never stops the others."""
     from .models import User
@@ -106,6 +151,9 @@ def _tick_one(now: datetime | None = None, run_searches: bool = True) -> dict:
         sheets = sheets_due(now)
         if sheets:
             out["sheets"] = {"status": sheets.get("status"), "new": sheets.get("new")}
+        emails = emails_due(now)
+        if emails:
+            out["emails"] = {"status": emails["status"], "new": emails.get("new")}
     with db.session_scope() as s:
         settings = get_settings(s)
         row, marks = _marks(s)

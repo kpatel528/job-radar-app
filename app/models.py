@@ -246,6 +246,30 @@ class Assessment(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class JobEmail(Base):
+    """An email about an application (app/mail.py). Its text is not kept, only the sentence that decided the category."""
+    __tablename__ = "job_emails"
+    __table_args__ = (UniqueConstraint("user_id", "message_id", name="uq_job_emails_user_message"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, default=1)
+    message_id: Mapped[str] = mapped_column(String)  # Gmail's own ID, as in its web address
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    sender: Mapped[str] = mapped_column(String)
+    sender_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    subject: Mapped[str] = mapped_column(String)
+    category: Mapped[str] = mapped_column(String)  # action|interview|assessment|offer|rejection|confirmation
+    confirms: Mapped[bool] = mapped_column(Boolean, default=False)  # it proves the application was received
+    company: Mapped[str | None] = mapped_column(String, nullable=True)
+    title: Mapped[str | None] = mapped_column(String, nullable=True)
+    why: Mapped[str | None] = mapped_column(Text, nullable=True)
+    due: Mapped[str | None] = mapped_column(String, nullable=True)  # YYYY-MM-DD
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
+    application_id: Mapped[int | None] = mapped_column(ForeignKey("applications.id", ondelete="SET NULL"), nullable=True)
+    assessment_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    likely: Mapped[list] = mapped_column(JSON, default=list)  # job IDs to choose from when the match isn't certain
+    done: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class Reminder(Base):
     __tablename__ = "reminders"
     __table_args__ = (UniqueConstraint("user_id", "dedup_key", name="uq_reminders_user_dedup_key"),)

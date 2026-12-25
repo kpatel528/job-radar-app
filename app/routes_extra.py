@@ -328,7 +328,7 @@ def owner_only() -> None:
 
 
 # ---------------- API keys (input boxes) ----------------
-ESSENTIAL_KEYS = ("anthropic_api_key", "theirstack_api_key", "discord_webhook")
+ESSENTIAL_KEYS = ("anthropic_api_key", "theirstack_api_key", "discord_webhook", "gmail_address", "gmail_app_password")
 
 
 @router.get("/api/secrets")
@@ -376,6 +376,13 @@ def test_secret(name: str):
     v = secrets.get(name)
     if not v:
         raise HTTPException(400, "Not set")
+    if name.startswith("gmail_"):
+        from . import mail
+        try:
+            mail.close(mail.connect())
+            return {"ok": True, "detail": "works: Gmail opened, read-only"}
+        except mail.MailError as e:
+            return {"ok": False, "detail": str(e)}
     try:
         if name == "anthropic_api_key":
             r = httpx.get("https://api.anthropic.com/v1/models", headers={"x-api-key": v, "anthropic-version": "2023-06-01"}, timeout=15)

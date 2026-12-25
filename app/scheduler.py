@@ -34,6 +34,11 @@ def _sheets():
     cron.sheets_due()
 
 
+def _emails():
+    from . import cron
+    cron.emails_due()
+
+
 def _deliver():
     with session_scope() as s:
         notify.deliver_due(s)
@@ -97,6 +102,9 @@ def start():
     for hm in settings["sheet_sync"]["times"]:
         h, m = map(int, hm.split(":"))
         sched.add_job(_sheets, "cron", hour=h, minute=m, id=f"sheets-{hm}", misfire_grace_time=3600, coalesce=True)
+    for hm in settings["email_sync"]["times"]:
+        h, m = map(int, hm.split(":"))
+        sched.add_job(_emails, "cron", hour=h, minute=m, id=f"emails-{hm}", misfire_grace_time=3600 * 5, coalesce=True)
     sched.add_job(_deliver, "interval", minutes=1, id="deliver")
     sched.add_job(_reminders, "interval", minutes=10, id="reminders", next_run_time=datetime.now(TZ) + timedelta(seconds=30))
     sched.add_job(_liveness, "cron", hour=9, minute=15, id="liveness", misfire_grace_time=3600 * 6, coalesce=True)

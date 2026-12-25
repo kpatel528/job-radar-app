@@ -25,7 +25,7 @@ const TRACK = { A: "Quant", B: "SWE / Data", C: "IT", null: "—" };
 const ELIG = { ok: "Eligible", unclear: "Check eligibility", no: "Not eligible" };
 const VIEW = (() => { try { return JSON.parse(localStorage.getItem("jr.view") || "{}"); } catch { return {}; } })(); // the Jobs filters, remembered on this device
 const saveView = () => localStorage.setItem("jr.view", JSON.stringify({ tab: state.tab, kind: state.kind, onlyNew: state.onlyNew, showInelig: state.showInelig, posted: state.posted, sort: state.sort }));
-const state = { tab: "top", kind: "", onlyNew: true, showInelig: false, posted: "", sort: "best", ...VIEW, q: "", undo: [], pipeView: "kanban", settingsTab: "keys", kIdx: -1, status: null };
+const state = { tab: "top", kind: "", onlyNew: true, showInelig: false, posted: "", sort: "best", ...VIEW, q: "", undo: [], pipeView: "list", pipeGroup: "All", pipeSort: "recent", pipeQ: "", settingsTab: "keys", kIdx: -1, status: null };
 
 // ---------------- icons (24px stroke) ----------------
 const ICONS = {
@@ -47,6 +47,7 @@ const ICONS = {
   ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
   bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/>',
 };
 const icon = (n, size = 17) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ""}</svg>`;
@@ -56,6 +57,10 @@ const icon = (n, size = 17) => `<svg width="${size}" height="${size}" viewBox="0
 // as code, so the server can forbid inline scripts altogether (Content-Security-Policy in app/security.py).
 const N = (v) => Number(v);
 const DO = {
+  mailDone: (d) => mailDone(d),
+  mailReject: (d) => mailReject(d),
+  pipeReject: (d) => pipeReject(d),
+  mailLink: (d) => mailLink(d),
   runNow: () => runNow(),
   shortcuts: () => shortcuts(),
   openApp: (d) => openApp(N(d.a)),
@@ -435,70 +440,189 @@ async function pageJobs() {
 }
 
 // ---------------- Pipeline ----------------
-async function pagePipeline() {
-  const views = [["kanban", "Board"], ["table", "Table"], ["calendar", "Calendar"], ["company", "By company"], ["status", "By status"]];
-  const res = await api("/api/applications");
-  const apps = res.applications;
-  $("#main").innerHTML = pageHead("Pipeline", `${apps.length} active applications`, `<button data-do="go" data-a="#add">${icon("plus", 15)} Add a job</button>`) +
-    `<div class="tabs">${views.map(([v, l]) => `<button data-v="${v}" class="${state.pipeView === v ? "on" : ""}">${l}</button>`).join("")}</div><div id="pv"></div>`;
-  $$("[data-v]").forEach((b) => b.addEventListener("click", () => { state.pipeView = b.dataset.v; pagePipeline(); }));
-  const pv = $("#pv");
-  if (state.pipeView === "calendar" && typeof calendarView === "function") return calendarView(pv);
-  if (state.pipeView === "status" && typeof statusView === "function") return statusView(pv);
-  if (!apps.length) { pv.innerHTML = empty("Nothing saved yet", "Open a job and click Save, or save it straight from a Discord alert.", `<button class="primary" data-do="go" data-a="#jobs">Browse jobs</button>`); return; }
-  if (state.pipeView === "kanban") {
-    pv.innerHTML = `<div class="kanban">${res.stages.map((st) => {
-      const list = apps.filter((a) => a.stage === st);
-      return `<div class="col" data-stage="${esc(st)}"><h3>${esc(st)}<span>${list.length}</span></h3>
-        ${list.map((a) => `<div class="kc" draggable="true" data-app="${a.id}" tabindex="0"><b>${esc(a.job.title)}</b><span class="muted">${esc(a.job.company)}</span>
-          ${a.outcome ? `<div><span class="badge">${esc(a.outcome)}</span></div>` : ""}<div class="tiny muted">${a.job.deadline ? "Deadline " + esc(a.job.deadline) + " · " : ""}updated ${ago(a.updated_at)}</div></div>`).join("")}</div>`;
-    }).join("")}</div><p class="tiny muted">Drag a card to another column to change its stage. Moving to Closed asks what happened first.</p>`;
+// Stages keep their stored names; these are the words and groups the page shows.
+const STAGE_NAME = { Assessment: "Online assessment" };
+const stageName = (s) => STAGE_NAME[s] || s;
+const PIPE_GROUPS = [["Offer", ["Offer"]], ["Interviewing", ["Interviewing"]], ["Online assessment", ["Assessment"]], ["Applied", ["Applied"]],
+  ["To apply", ["Ready to apply", "Preparing", "Saved"]], ["Closed", ["Closed"]]];
+const PIPE_STRIP = ["To apply", "Applied", "Online assessment", "Interviewing", "Offer", "Closed"];
+const MAIL_NEWS = { interview: "Interview invitation", assessment: "Online test invitation", offer: "Offer", rejection: "Rejection" };
+const pipeGroup = (a) => (a.archived ? "Archived" : PIPE_GROUPS.find(([, st]) => st.includes(a.stage))[0]);
+const daysTo = (iso) => Math.round((new Date(new Date(iso).toLocaleDateString("sv-SE", { timeZone: "America/Toronto" })) - new Date(new Date().toLocaleDateString("sv-SE", { timeZone: "America/Toronto" }))) / 864e5);
+const shortDay = (iso) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "America/Toronto", month: "short", day: "numeric" });
+const plain = (t) => (t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+
+function pipeFound(group = state.pipeGroup) {
+  const words = plain(state.pipeQ).split(" ").filter(Boolean);
+  const sorts = { recent: (a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""), applied: (a, b) => (b.applied_at || "").localeCompare(a.applied_at || ""), company: (a, b) => a.job.company.localeCompare(b.job.company) };
+  return state.pipe.applications.filter((a) => {
+    const hay = plain(`${a.job.title} ${a.job.company} ${(a.job.locations || []).join(" ")} ${a.notes || ""}`);
+    return words.every((w) => hay.includes(w)) && (group === "All" ? !a.archived : pipeGroup(a) === group);
+  }).sort(sorts[state.pipeSort]);
+}
+const stageMenu = (a) => `<select class="stage-menu" data-stage-of="${a.id}" aria-label="Stage of ${esc(a.job.title)}, ${esc(a.job.company)}">${state.pipe.stages.map((s) => `<option value="${esc(s)}" ${s === a.stage ? "selected" : ""}>${esc(stageName(s))}</option>`).join("")}</select>`;
+function pipeFlags(a) {
+  const next = a.next && a.stage !== "Closed" ? a.next : null, d = next ? daysTo(next.at) : null;
+  const when = next ? (next.kind === "due" ? (d < 0 ? `Was due ${shortDay(next.at)}` : d === 0 ? "Due today" : `Due ${shortDay(next.at)}`) : d === 0 ? "Interview today" : `Interview ${shortDay(next.at)}`) : "";
+  return (next ? `<span class="badge ${d <= 2 ? "b-no" : "b-unclear"}">${when}</span>` : "") + (a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : "") +
+    (a.mail && MAIL_NEWS[a.mail.category] ? `<span class="mail-news">${icon("mail", 13)} ${MAIL_NEWS[a.mail.category]} by email, ${shortDay(a.mail.at)}</span>` : "");
+}
+const rejectBtn = (a) => (a.mail && a.mail.category === "rejection" && !a.mail.done && a.stage !== "Closed" ? `<button class="sm primary" data-do="pipeReject" data-a="${a.id}">Close as rejected</button>` : "");
+function pipeRow(a) {
+  const place = (a.job.locations || [])[0], flags = pipeFlags(a);
+  const when = a.applied_at ? `Applied ${shortDay(a.applied_at)}` : a.job.deadline ? `Deadline ${esc(a.job.deadline)}` : `Updated ${ago(a.updated_at)}`;
+  return `<div class="prow"><div class="jmain"><button class="linkish t" data-do="openApp" data-a="${a.id}">${esc(a.job.title)}</button>
+      <div class="small">${esc(a.job.company)}${place ? `<span class="muted">, ${esc(place)}</span>` : ""}</div>${flags ? `<div class="flags">${flags}</div>` : ""}</div>
+    <div class="small muted nowrap when">${when}</div><div class="move">${rejectBtn(a)}${stageMenu(a)}</div></div>`;
+}
+function pipeCard(a) {
+  return `<div class="kc" draggable="true" data-app="${a.id}"><button class="linkish t" data-do="openApp" data-a="${a.id}">${esc(a.job.title)}</button><div class="muted">${esc(a.job.company)}</div>
+    ${pipeFlags(a) ? `<div class="flags">${pipeFlags(a)}</div>` : ""}${rejectBtn(a)}${stageMenu(a)}</div>`;
+}
+
+async function moveApp(id, stage) {
+  const a = state.pipe.applications.find((x) => x.id === id);
+  if (!a || a.stage === stage) return;
+  const was = { stage: a.stage, outcome: a.outcome || "" }, body = { stage };
+  if (stage === "Closed") { const o = await pickOutcome(state.pipe.outcomes); if (!o) return pipeDraw(); body.outcome = o; }
+  else if (a.outcome) body.outcome = "";
+  const save = async (b) => { await api(`/api/applications/${id}`, { method: "PATCH", body: JSON.stringify(b) }); refreshCounts(); if (location.hash === "#pipeline") await pageLoadPipe(); };
+  try {
+    await save(body);
+    toast(`${a.job.company}: moved to ${stageName(stage)}`, "ok", { label: "Undo", run: () => save(was).catch((e) => toast(e.message, "err")) });
+  } catch (e) { toast(e.message, "err"); pipeDraw(); }
+}
+async function pageLoadPipe() { state.pipe = await api("/api/applications?include_archived=true"); if ($("#pv")) pipeDraw(); }
+
+function pipeDraw() {
+  const pv = $("#pv"), strip = $("#pstrip"), all = state.pipe.applications;
+  if (!pv || !strip) return;
+  const list = state.pipeView === "list", names = ["All", ...PIPE_STRIP, ...(all.some((a) => a.archived) ? ["Archived"] : [])];
+  if (!names.includes(state.pipeGroup)) state.pipeGroup = "All";
+  strip.hidden = !list;
+  strip.innerHTML = names.map((g) => { const n = pipeFound(g).length; return `<button data-g="${g}" class="${state.pipeGroup === g ? "on" : ""} ${n ? "" : "none"}" aria-pressed="${state.pipeGroup === g}"><b>${n}</b><span>${g}</span></button>`; }).join("");
+  $$("[data-g]", strip).forEach((b) => (b.onclick = () => { state.pipeGroup = b.dataset.g; pipeDraw(); $(`[data-g="${state.pipeGroup}"]`)?.focus(); }));
+  if (state.pipeView === "calendar") return;
+  if (!all.length) { pv.innerHTML = empty("Nothing saved yet", "Open a job and press Save. It shows up here, and you move it along as you hear back.", `<button class="primary" data-do="go" data-a="#jobs">Browse jobs</button>`); return; }
+  const found = pipeFound(list ? state.pipeGroup : "All");
+  if (!found.length && (list || state.pipeQ)) {
+    const elsewhere = state.pipeQ && list && state.pipeGroup !== "All" ? pipeFound("All").length : 0;
+    pv.innerHTML = state.pipeQ
+      ? empty(`Nothing matches “${esc(state.pipeQ)}”${state.pipeGroup === "All" || !list ? "" : ` in ${state.pipeGroup}`}`, elsewhere ? `${elsewhere} found in other stages.` : "Only jobs you saved or applied to are here.",
+        elsewhere ? `<button class="primary" id="pAll">Show ${elsewhere === 1 ? "it" : "them"}</button>` : `<button class="primary" id="pJobs">Search all jobs</button><button data-do="go" data-a="#add">Add a job</button>`)
+      : empty(`No jobs in ${state.pipeGroup}`, "Change a job's stage from its menu to move it here.");
+    if ($("#pAll")) $("#pAll").onclick = () => { state.pipeGroup = "All"; pipeDraw(); };
+    if ($("#pJobs")) $("#pJobs").onclick = () => searchJobs(state.pipeQ);
+    return;
+  }
+  if (list) {
+    const groups = state.pipeGroup === "All" ? PIPE_GROUPS.map(([g]) => [g, found.filter((a) => pipeGroup(a) === g)]).filter(([, l]) => l.length) : [[state.pipeGroup, found]];
+    pv.innerHTML = groups.map(([g, l]) => `<section class="pgroup"><h2>${g}<span>${l.length}</span></h2><div class="jlist">${l.map(pipeRow).join("")}</div></section>`).join("");
+  } else {
+    const cols = PIPE_STRIP.map((g) => [g, found.filter((a) => pipeGroup(a) === g)]);
+    pv.innerHTML = `<div class="kanban" style="grid-template-columns:${cols.map(([, l]) => (l.length ? "minmax(172px,1fr)" : "minmax(104px,.35fr)")).join(" ")}">${cols.map(([g, l]) => `<section class="col" data-col="${g}"><h3>${g}<span>${l.length}</span></h3><div class="cards">${l.map(pipeCard).join("")}</div></section>`).join("")}</div>
+      <p class="small muted">Drag a card to another column, or use its menu.</p>`;
     let dragId = null;
     $$(".kc", pv).forEach((c) => {
-      c.addEventListener("click", () => openApp(+c.dataset.app));
-      c.addEventListener("keydown", (e) => e.key === "Enter" && openApp(+c.dataset.app));
       c.addEventListener("dragstart", (e) => { dragId = +c.dataset.app; c.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; });
       c.addEventListener("dragend", () => c.classList.remove("dragging"));
     });
     $$(".col", pv).forEach((col) => {
       col.addEventListener("dragover", (e) => { e.preventDefault(); col.classList.add("over"); });
-      col.addEventListener("dragleave", () => col.classList.remove("over"));
-      col.addEventListener("drop", async (e) => {
+      col.addEventListener("dragleave", (e) => col.contains(e.relatedTarget) || col.classList.remove("over"));
+      col.addEventListener("drop", (e) => {
         e.preventDefault(); col.classList.remove("over");
-        const stage = col.dataset.stage, a = apps.find((x) => x.id === dragId);
-        if (!a || a.stage === stage) return;
-        const patch = { stage };
-        if (stage === "Closed") { const o = await pickOutcome(res.outcomes); if (!o) return; patch.outcome = o; }
-        try { await api(`/api/applications/${a.id}`, { method: "PATCH", body: JSON.stringify(patch) }); toast(`Moved to ${stage}`, "ok"); pagePipeline(); refreshCounts(); }
-        catch (err) { toast(err.message, "err"); }
+        const a = all.find((x) => x.id === dragId);
+        if (a && pipeGroup(a) !== col.dataset.col) moveApp(a.id, PIPE_GROUPS.find(([g]) => g === col.dataset.col)[1].at(-1));
       });
     });
-  } else if (state.pipeView === "company") {
-    const by = {};
-    apps.forEach((a) => (by[a.job.company] ||= []).push(a));
-    pv.innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(280px,1fr))">${Object.entries(by).sort().map(([c, list]) => `<div class="card"><div style="display:flex;gap:8px;align-items:center"><span class="avatar">${initials(c)}</span><b>${esc(c)}</b><span class="muted small">${list.length}</span></div>
-      ${list.map((a) => `<div class="small" style="margin-top:8px"><a href="#" data-do="openApp" data-a="${a.id}">${esc(a.job.title)}</a> <span class="badge">${esc(a.stage)}</span>${a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : ""}</div>`).join("")}</div>`).join("")}</div>`;
-  } else {
-    pv.innerHTML = `<table><thead><tr><th>Role</th><th>Stage</th><th>Outcome</th><th>Deadline</th><th>Applied</th><th>Notes</th></tr></thead><tbody>
-    ${apps.map((a) => `<tr data-app="${a.id}">
-      <td><a href="#" data-open="${a.id}"><b>${esc(a.job.title)}</b></a><div class="tiny muted">${esc(a.job.company)} · ${esc((a.job.locations || [])[0] || "")}</div></td>
-      <td><select data-f="stage" aria-label="Stage">${res.stages.map((s) => `<option ${s === a.stage ? "selected" : ""}>${s}</option>`).join("")}</select></td>
-      <td><select data-f="outcome" aria-label="Outcome"><option value=""></option>${res.outcomes.map((o) => `<option ${o === a.outcome ? "selected" : ""}>${o}</option>`).join("")}</select></td>
-      <td class="small nowrap">${esc(a.job.deadline || "—")}</td><td class="small nowrap">${a.applied_at ? fmtDate(a.applied_at) : "—"}</td>
-      <td><input data-f="notes" value="${esc(a.notes || "")}" placeholder="Add a note" style="width:100%"></td></tr>`).join("")}</tbody></table>`;
-    $$("[data-open]", pv).forEach((x) => x.addEventListener("click", (e) => { e.preventDefault(); openApp(+x.dataset.open); }));
-    $$("tr[data-app] [data-f]", pv).forEach((el) => el.addEventListener("change", async () => {
-      const tr = el.closest("tr"), id = tr.dataset.app, patch = { [el.dataset.f]: el.value };
-      if (el.dataset.f === "stage" && el.value === "Closed") {
-        const o = tr.querySelector('[data-f="outcome"]').value || (await pickOutcome(res.outcomes));
-        if (!o) return pagePipeline();
-        patch.outcome = o;
-      }
-      try { await api(`/api/applications/${id}`, { method: "PATCH", body: JSON.stringify(patch) }); toast("Saved", "ok"); }
-      catch (e) { toast(e.message, "err"); pagePipeline(); }
-    }));
   }
+  $$("[data-stage-of]", pv).forEach((el) => (el.onchange = () => moveApp(+el.dataset.stageOf, el.value)));
 }
+async function pagePipeline() {
+  const views = [["list", "List"], ["board", "Board"], ["calendar", "Calendar"]];
+  state.pipe = await api("/api/applications?include_archived=true");
+  const cal = state.pipeView === "calendar";
+  $("#main").innerHTML = pageHead("Pipeline", state.pipe.gmail ? "Interview, test and offer emails move a job forward by themselves." : `Connect Gmail and interview, test and offer emails move jobs forward by themselves. <a href="#settings" data-do="go" data-a="#settings" data-b="keys">Connect Gmail</a>`, `<button data-do="go" data-a="#add">${icon("plus", 15)} Add a job</button>`) +
+    `<div class="pbar">${cal ? "" : `<label class="psearch">${icon("search", 17)}<input type="search" id="pq" placeholder="Find a job or company" aria-label="Find a job or company in your pipeline" autocomplete="off" value="${esc(state.pipeQ)}"></label>
+      <select id="psort" aria-label="Sort by">${[["recent", "Latest update"], ["applied", "Date applied"], ["company", "Company"]].map(([v, l]) => `<option value="${v}" ${state.pipeSort === v ? "selected" : ""}>${l}</option>`).join("")}</select>`}
+      <div class="tabs">${views.map(([v, l]) => `<button data-v="${v}" class="${state.pipeView === v ? "on" : ""}">${l}</button>`).join("")}</div></div><div id="pstrip" class="pstrip" role="group" aria-label="Stage"></div><div id="pv"></div>`;
+  $$("[data-v]").forEach((b) => b.addEventListener("click", () => { state.pipeView = b.dataset.v; pagePipeline(); }));
+  if (!cal) {
+    $("#pq").oninput = (e) => { state.pipeQ = e.target.value; pipeDraw(); };
+    $("#psort").onchange = (e) => { state.pipeSort = e.target.value; pipeDraw(); };
+  }
+  pipeDraw();
+  if (cal) return calendarView($("#pv"));
+}
+
+// ---------------- Emails ----------------
+const MAIL_KIND = { action: ["To do", "b-unclear"], interview: ["Interview", "b-violet"], assessment: ["Test", "b-violet"], offer: ["Offer", "b-ok"], rejection: ["Rejection", "b-no"], confirmation: ["Application received", ""] };
+const MAIL_VIEWS = [["todo", "To do"], ["interview", "Interviews and tests"], ["rejection", "Rejections"], ["confirmation", "Received"], ["all", "All"]];
+const mailIn = (v, e) => (v === "all" ? true : v === "todo" ? !e.done : v === "interview" ? ["interview", "assessment", "offer"].includes(e.category) : v === "confirmation" ? e.confirms : e.category === v);
+function mailRow(e) {
+  const [label, cls] = MAIL_KIND[e.category] || [e.category, ""];
+  const due = e.due ? `<span class="badge ${e.days_left < 0 ? "" : e.days_left <= 2 ? "b-no" : "b-unclear"}">${e.days_left < 0 ? "Was due" : "Due"} ${esc(fmtDay(e.due))}</span>` : "";
+  const main = e.category === "rejection" && !e.done && e.application_id ? `<button class="sm primary" data-do="mailReject" data-a="${e.id}">Close as rejected</button>` : "";
+  return `<div class="mrow"><div class="jmain">
+    <div class="m2"><span class="badge ${cls}">${label}</span>${due}${e.stage ? `<span class="small muted">${esc(stageName(e.stage))}${e.outcome ? `, ${esc(e.outcome.toLowerCase())}` : ""}</span>` : ""}</div>
+    <div class="t">${esc(e.title || e.subject)}</div><div class="small">${esc(e.company || e.sender_name || e.sender)}</div>
+    <div class="small muted why">${esc(e.why || "")}</div>
+    ${e.job_id ? "" : `<div class="small muted">Not linked to a job yet, so it isn't in your Pipeline.</div>`}
+    <div class="acts">${main}<a class="btn sm" href="${esc(e.link)}" target="_blank" rel="noopener">Open in Gmail</a>
+      ${e.application_id ? `<button class="sm" data-do="openApp" data-a="${e.application_id}">Open application</button>` : ""}
+      <button class="sm ghost" data-do="mailLink" data-a="${e.id}">${e.job_id ? "Wrong job?" : "Link to a job"}</button>
+      ${e.done ? "" : `<button class="sm" data-do="mailDone" data-a="${e.id}">${icon("check", 13)} ${e.category === "rejection" ? "Leave open" : "Done"}</button>`}</div>
+  </div><div class="when small muted nowrap">${fmtDate(e.at)}</div></div>`;
+}
+const fmtDay = (d) => new Date(`${d}T12:00:00`).toLocaleDateString("en-CA", { month: "short", day: "numeric" });
+async function pageEmails() {
+  const res = await api("/api/emails");
+  state.mail = res.emails;
+  const n = (v) => res.emails.filter((e) => mailIn(v, e)).length;
+  state.mailView ||= n("todo") ? "todo" : "all";
+  const list = res.emails.filter((e) => mailIn(state.mailView, e));
+  const sub = !res.connected ? "Gmail isn't connected yet, so new emails don't arrive by themselves." : `Read every morning between ${esc(res.window)} (Toronto).${res.last_ok ? ` Last read ${ago(res.last_ok)}.` : ""}`;
+  const none = { todo: ["Nothing to do", "Interview invitations, tests and requests show up here until you mark them done."], interview: ["No interviews or tests yet", "Invitations move the job forward in your Pipeline."],
+    rejection: ["No rejections", "When one arrives you decide here whether to close the application."], confirmation: ["No confirmations yet", "When an employer confirms your application, the job is marked Applied."], all: ["No job emails yet", "Connect Gmail and press Read emails now."] }[state.mailView];
+  $("#main").innerHTML = pageHead("Emails", sub, res.connected ? `<button id="mailSync">Read emails now</button>` : `<button class="primary" data-do="go" data-a="#settings" data-b="keys">Connect Gmail</button>`) +
+    (res.error ? `<div class="banner bad">${icon("mail")}<span class="grow">${esc(res.error)}</span><button data-do="go" data-a="#settings" data-b="keys">Open API keys</button></div>` : "") +
+    `<div class="tabs">${MAIL_VIEWS.map(([v, l]) => `<button data-v="${v}" class="${state.mailView === v ? "on" : ""}">${l}<span class="count">${n(v)}</span></button>`).join("")}</div>
+     ${list.length ? `<div class="jlist">${list.map(mailRow).join("")}</div>` : empty(...none)}`;
+  $$(".tabs [data-v]").forEach((b) => (b.onclick = () => { state.mailView = b.dataset.v; pageEmails(); }));
+  const sync = $("#mailSync");
+  if (sync) sync.onclick = async () => {
+    sync.disabled = true; sync.textContent = "Reading…";
+    try { const r = await post("/api/emails/sync"); toast(r.new ? `${r.new} new job email${r.new > 1 ? "s" : ""}` : "No new job emails", "ok"); refreshCounts(); }
+    catch (e) { toast(e.message, "err"); }
+    pageEmails();
+  };
+}
+const mailAct = async (id, what, msg) => { await post(`/api/emails/${id}/${what}`); toast(msg, "ok"); refreshCounts(); return pageEmails(); };
+const mailDone = (d) => mailAct(N(d.a), "done", "Done");
+const mailReject = (d) => { const e = state.mail.find((x) => x.id === N(d.a)); return askReject(e.id, e.title, e.company, pageEmails); };
+const pipeReject = (d) => { const a = state.pipe.applications.find((x) => x.id === N(d.a)); return askReject(a.mail.id, a.job.title, a.job.company, pageLoadPipe); };
+function askReject(id, title, company, after) {
+  const m = modal(`<h2>Close this application as rejected?</h2><p class="small"><b>${esc(title)}</b>, ${esc(company)}. It moves to Closed in your Pipeline.</p>
+    <div class="actionbar" style="justify-content:flex-end"><button id="mrNo">Cancel</button><button class="primary" id="mrYes">Close as rejected</button></div>`);
+  $("#mrNo", m).onclick = () => m.remove();
+  $("#mrYes", m).onclick = async () => { m.remove(); try { await post(`/api/emails/${id}/reject`); toast("Closed as rejected", "ok"); refreshCounts(); await after(); } catch (err) { toast(err.message, "err"); } };
+}
+const mailLink = (d) => {
+  const e = state.mail.find((x) => x.id === N(d.a));
+  const m = modal(`<h2>Which job is this email about?</h2><p class="small muted">${esc(e.subject)}</p>
+    <label class="field"><span>Job</span><select id="mlJob" style="width:100%">${e.likely.map((j) => `<option value="${j.id}" ${j.id === e.job_id ? "selected" : ""}>${esc(j.title)}, ${esc(j.company)}</option>`).join("")}<option value="">Another job (type it below)</option></select></label>
+    <div id="mlNew"><label class="field"><span>Company</span><input id="mlCo" value="${esc(e.company || "")}"></label><label class="field"><span>Job title</span><input id="mlTitle" value="${esc(e.title || "")}"></label></div>
+    <p class="small muted">The job goes into your Pipeline, and this email is added to its history.</p>
+    <div class="actionbar" style="justify-content:flex-end"><button id="mlNo">Cancel</button><button class="primary" id="mlYes">Link job</button></div>`);
+  const sel = $("#mlJob", m), show = () => { $("#mlNew", m).hidden = !!sel.value; };
+  sel.onchange = show; show();
+  $("#mlNo", m).onclick = () => m.remove();
+  $("#mlYes", m).onclick = async () => {
+    try { await post(`/api/emails/${e.id}/link`, sel.value ? { job_id: +sel.value } : { company: $("#mlCo", m).value, title: $("#mlTitle", m).value }); m.remove(); toast("Linked", "ok"); refreshCounts(); pageEmails(); }
+    catch (err) { toast(err.message, "err"); }
+  };
+};
 
 // ---------------- Add / import ----------------
 async function pageAdd() {
@@ -870,6 +994,7 @@ async function refreshCounts() {
     const set = (id, n, hot) => { const el = $(id); el.hidden = !n; el.textContent = n; el.classList.toggle("hot", !!hot); };
     set("#cnt-today", due, true);
     set("#cnt-pipe", ["Saved", "Preparing", "Ready to apply", "Applied", "Assessment", "Interviewing", "Offer"].reduce((n, k) => n + (st.pipeline_counts[k] || 0), 0));
+    set("#cnt-emails", st.emails_todo, true);
     set("#cnt-settings", st.secrets.anthropic_api_key && st.secrets.theirstack_api_key ? 0 : "!", true);
     const mode = { local: ["ok", "Local · this Mac"], shared: ["ok", "Mac + cloud database"], cloud: ["ok", "Hosted"] }[st.mode] || ["", st.mode];
     $("#modePill").innerHTML = `<span class="dot ${mode[0]}"></span>${mode[1]}`;
@@ -879,7 +1004,7 @@ async function refreshCounts() {
 }
 function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem("jr-theme", t); $("#themeBtn").innerHTML = icon(t === "dark" ? "sun" : "moon", 16); }
 
-const PAGES_META = { today: "Today", jobs: "Jobs", add: "Add / Import", pipeline: "Pipeline", studio: "Resume Studio", bank: "Bank editor", documents: "Documents", prep: "Interview prep", insights: "Insights", runs: "Searches", settings: "Settings", review: "Review document" };
+const PAGES_META = { today: "Today", jobs: "Jobs", add: "Add / Import", pipeline: "Pipeline", emails: "Emails", studio: "Resume Studio", bank: "Bank editor", documents: "Documents", prep: "Interview prep", insights: "Insights", runs: "Searches", settings: "Settings", review: "Review document" };
 function paletteItems(q) {
   const items = Object.entries(PAGES_META).filter(([k]) => k !== "review").map(([k, l]) => ({ label: `Go to ${l}`, hint: "page", run: () => (location.hash = "#" + k) }));
   items.push({ label: "Run search now", hint: "action", run: runNow }, { label: "Toggle dark mode", hint: "action", run: () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") },
@@ -944,7 +1069,7 @@ function shortcuts() {
 }
 
 // ---------------- routing ----------------
-const pages = { today: pageToday, jobs: pageJobs, pipeline: pagePipeline, add: pageAdd, runs: pageRuns, settings: pageSettings };
+const pages = { today: pageToday, jobs: pageJobs, pipeline: pagePipeline, emails: pageEmails, add: pageAdd, runs: pageRuns, settings: pageSettings };
 async function route(soft = false) {
   const raw = (location.hash || "#today").slice(1);
   const [p, arg] = raw.split("/");

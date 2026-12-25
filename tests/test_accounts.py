@@ -128,10 +128,10 @@ def test_server_env_keys_belong_to_the_owner_only(site, monkeypatch):
         assert secrets.get("anthropic_api_key") is None
 
 
-def test_other_accounts_see_only_the_three_setup_keys_and_no_admin(site):
+def test_other_accounts_see_only_their_own_keys_and_no_admin(site):
     c, _ = _signup(site, "c@example.com")
     names = [k["name"] for k in c.get("/api/secrets").json()["keys"]]
-    assert names == ["anthropic_api_key", "theirstack_api_key", "discord_webhook"]
+    assert names == ["anthropic_api_key", "theirstack_api_key", "discord_webhook", "gmail_address", "gmail_app_password"]
     assert c.post("/api/secrets/github_token", json={"value": "x"}, headers=H).status_code == 404
     assert c.get("/api/admin/signup").status_code == 403
     assert c.get("/api/discord/status").status_code == 403

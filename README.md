@@ -8,6 +8,7 @@ Your private job-search workspace. It runs two ways, from the same code:
 | Database | SQLite file in `data/` | Postgres (Neon free plan) |
 | API keys | macOS Keychain | database, encrypted with `JR_MASTER_KEY` |
 | Schedule | built-in, while the Mac is awake | Vercel Cron (checks every hour; runs searches at 11:00 and 18:00 Toronto) |
+| Job emails | 7:00 | between 7:00 and 8:00 Toronto |
 | Discord button clicks | gateway connection (no public URL needed) | Interactions Endpoint URL |
 | Resume PDFs | pdfLaTeX | bundled Tectonic (`vendor/tectonic/`, re-create with `scripts/fetch_tectonic.sh`; check with `GET /api/cron/latex-check` + cron secret) |
 
@@ -18,6 +19,7 @@ flowchart LR
   T[TheirStack API] --> P
   S[Shared sheets] --> P
   P[Dedupe, check fit, score] --> D[(SQLite or Postgres)]
+  G[Gmail, read-only] --> D
   D --> W[Web app]
   D --> N[Discord alerts]
   D --> R[Resume Studio]
@@ -52,6 +54,14 @@ Paste each key into its box. It is stored (Keychain or encrypted database), neve
 **Test** button makes free checks only. Keys: Anthropic (AI features), OpenAI / Gemini (bake-off only), TheirStack, GitHub (optional),
 Discord bot token and public key, and Discord webhooks (a fallback without buttons). `scripts/set_secret.py` still works on the Mac.
 
+## Gmail: Settings → API keys → Email
+1. Turn on 2-Step Verification for your Google account, then create an app password at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords).
+2. Paste your Gmail address and the 16 letters into the two boxes, then press **Test**.
+3. Open **Emails** and press **Read emails now**, or wait for the next morning.
+
+An app password can open the whole mailbox. Job Radar opens it read-only, so it can't change, delete or send anything, and stores only the sender, subject, date,
+deadline and the one sentence that decided the category, never the full email or its links. Delete the app password at Google to cut the access.
+
 ## Discord bot: Settings → Discord bot
 Five guided steps: create the bot, invite it, pick channels (**Find my channels** matches them by name), send a test message and click
 **I'm the owner**, then receive clicks. Alerts get **Save / Already applied / Dismiss** buttons, and each top-picks message gets
@@ -63,8 +73,12 @@ owner's Discord account can use the buttons, and every click is in the audit log
   Add your own shared Google Sheets in `app/local.json` or `JR_SHEETS`, employer boards in Settings, a CSV, or one job at a time. A baseline is taken first, then only new jobs show. Jobs are deduplicated and checked for
   eligibility, then scored into Top picks, which are sent to Discord. Keyboard shortcuts: `j`/`k` move, `s` save, `d` dismiss,
   `o` open, `/` search, `⌘K` command palette.
-- **Pipeline**: board (drag cards between stages), table, calendar, by company and by status views. The application detail has interviews,
+- **Pipeline**: find any job by title or company and change its stage from its menu, with undo. List, board (drag cards) and calendar views; due dates and
+  what an email changed show on the job. The application detail has interviews,
   assessments, encrypted contact, notes, timeline, documents and reminders. Closing an application always needs your confirmation.
+- **Emails**: every morning the job emails in your Gmail are sorted into to do, interviews and tests, rejections, and confirmations, and linked to the
+  job they are about. A confirmation marks the job Applied, an invitation moves it forward and adds its deadline, and a rejection waits for you to close it.
+  Sorted by fixed rules, not AI. See [Gmail](#gmail-settings--api-keys--email).
 - **Resume Studio**: a content bank set up from your finished .tex (upload it). Older resumes become candidates that you approve or
   reject. Tailoring uses approved bullets only. AI rewrites must pass a claim checker and your approval. The output uses your own LaTeX
   template and is checked: one page, fill, text layer and your check_resume.py. Then you review a diff, and the version is frozen.

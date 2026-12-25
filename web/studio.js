@@ -24,24 +24,17 @@ async function calendarView(el) {
   const shift = (k) => { const d = new Date(y, m - 1 + k, 1); state.calMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; pages.pipeline(); };
   $("#cp").onclick = () => shift(-1); $("#cn").onclick = () => shift(1);
 }
-async function statusView(el) {
-  const res = await api("/api/applications?include_archived=true");
-  const groups = {};
-  res.applications.forEach((a) => (groups[a.archived ? "Archived" : a.stage + (a.outcome ? ` — ${a.outcome}` : "")] ||= []).push(a));
-  el.innerHTML = Object.entries(groups).map(([k, list]) => `<div class="card"><b>${esc(k)}</b> (${list.length})<ul>${list.map((a) => `<li><a href="#" data-do="openApp" data-a="${a.id}">${esc(a.job.title)}</a> — ${esc(a.job.company)}</li>`).join("")}</ul></div>`).join("") || `<div class="card muted">Nothing yet.</div>`;
-}
-
 // ---------------- Application detail drawer ----------------
 async function openApp(id) {
   const a = await api(`/api/applications/${id}`);
   const c = a.contact || {};
   drawer(`<div class="dhead">${closeBtn()}
     <h1>${esc(a.job.title)}</h1><div class="muted small">${esc(a.job.company)} · ${esc((a.job.locations || []).join(" · "))}</div>
-    <div style="margin-top:8px"><span class="badge b-acc">${esc(a.stage)}</span>${a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : ""}${a.archived ? '<span class="badge">Archived</span>' : ""}</div>
+    <div style="margin-top:8px"><span class="badge b-acc">${esc(stageName(a.stage))}</span>${a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : ""}${a.archived ? '<span class="badge">Archived</span>' : ""}</div>
     <div class="actionbar"><a class="btn" href="${esc(a.job.apply_url)}" target="_blank" rel="noopener">Open posting ${icon("ext", 14)}</a><button data-do="openJob" data-a="${a.job.id}">Job details</button>
       <button data-do="tailorFor" data-a="${a.job.id}">Tailor resume</button><button data-do="coverFor" data-a="${a.job.id}">Cover letter</button><button data-do="packetFor" data-a="${id}">Build packet…</button></div></div>
     <div class="dbody"><div class="card kv small">
-      <span>Stage</span><span><select id="adStage">${a.stages.map((s) => `<option ${s === a.stage ? "selected" : ""}>${s}</option>`).join("")}</select>
+      <span>Stage</span><span><select id="adStage">${a.stages.map((s) => `<option value="${esc(s)}" ${s === a.stage ? "selected" : ""}>${esc(stageName(s))}</option>`).join("")}</select>
         <select id="adOutcome"><option value="">(outcome)</option>${a.outcomes.map((o) => `<option ${o === a.outcome ? "selected" : ""}>${o}</option>`).join("")}</select></span>
       <span>Deadline</span><span><input id="adDeadline" value="${esc(a.deadline || "")}" placeholder="YYYY-MM-DD"></span>
       <span>Applied</span><span>${a.applied_at ? fmtDate(a.applied_at) : "—"} ${a.first_response_at ? "· first response " + fmtDate(a.first_response_at) : a.applied_at ? `<button id="adResp">Mark response received</button>` : ""}</span>
@@ -65,9 +58,9 @@ async function openApp(id) {
       contact: { name: $("#cName").value, email: $("#cEmail").value, notes: $("#cNotes").value } };
     if ($("#adOutcome").value || a.outcome) body.outcome = $("#adOutcome").value;
     if ($("#adStage").value !== a.stage) body.stage = $("#adStage").value;
-    try { await patch(`/api/applications/${id}`, body); openApp(id); } catch (e) { alert(e.message.includes("outcome") ? "Pick an outcome before closing." : e.message); }
+    try { await patch(`/api/applications/${id}`, body); if (location.hash === "#pipeline") pageLoadPipe(); openApp(id); } catch (e) { alert(e.message.includes("outcome") ? "Pick an outcome before closing." : e.message); }
   };
-  $("#adArchive").onclick = async () => { await patch(`/api/applications/${id}`, { archived: !a.archived }); openApp(id); };
+  $("#adArchive").onclick = async () => { await patch(`/api/applications/${id}`, { archived: !a.archived }); if (location.hash === "#pipeline") pageLoadPipe(); openApp(id); };
   if ($("#adResp")) $("#adResp").onclick = async () => { await patch(`/api/applications/${id}`, { first_response: true }); openApp(id); };
   $("#ivAdd").onclick = async () => {
     if (!$("#ivAt").value) return alert("Pick a date and time");

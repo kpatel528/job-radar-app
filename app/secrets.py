@@ -37,6 +37,11 @@ CATALOG: dict[str, dict] = {
     "github_token": {"label": "GitHub token (optional)", "group": "Job data",
                      "help": "Read-only, public repos. Only raises rate limits for the GitHub job lists.",
                      "link": "https://github.com/settings/personal-access-tokens/new", "placeholder": "github_pat_…"},
+    "gmail_address": {"label": "Gmail address", "group": "Email", "help": "The mailbox your application emails arrive in.", "link": "", "placeholder": "you@gmail.com"},
+    "gmail_app_password": {"label": "Gmail app password", "group": "Email",
+                           "help": "Lets Job Radar read job emails every morning. Google gives you 16 letters to paste here (it needs 2-Step Verification). "
+                                   "An app password can open the whole mailbox; Job Radar opens it read-only. Delete it at Google at any time to cut the access.",
+                           "link": "https://myaccount.google.com/apppasswords", "placeholder": "16 letters"},
     "discord_bot_token": {"label": "Discord bot token", "group": "Discord bot",
                           "help": "Developer Portal → your app → Bot → Reset Token. Needed for Save/Dismiss buttons.",
                           "link": "https://discord.com/developers/applications", "placeholder": "MTE…"},
