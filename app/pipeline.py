@@ -12,8 +12,9 @@ from sqlalchemy import select
 from . import budget, llm, notify, prefs, scoring
 from .config import TZ, load_profile
 from .db import session_scope
+from .geo import us_only
 from .models import AuditLog, Company, Job, JobSource, Run, Source, SourceRun
-from .normalize import canonical_key, norm_company, norm_title, norm_url, requisition_id
+from .normalize import canonical_key, norm_company, norm_title, norm_url, requisition_id, split_period, workday_host
 from .settings_store import get_settings
 from .sources.base import RawJob, SourceError
 from .sources.registry import build_adapters, sheet_adapters
@@ -57,9 +58,20 @@ def find_existing(s, raw: RawJob, company: Company) -> Job | None:
         j = s.execute(select(Job).where(Job.norm_url == nu)).scalars().first()
         if j:
             return j
+    # One Workday posting can sit on several of an employer's sites (its public one, a referral one), and feeds then
+    # name the employer after the site. The host and the requisition number are the same on all of them.
+    host, rid = workday_host(raw.url), requisition_id(raw.url)
+    if host and rid:
+        for cand in s.execute(select(Job).where(Job.requisition_id == rid)).scalars():
+            if workday_host(cand.apply_url) == host:
+                return cand
     nt = norm_title(raw.title)
+    bare, period = split_period(raw.title)
     for cand in s.execute(select(Job).where(Job.company_id == company.id)).scalars():
-        if fuzz.token_sort_ratio(nt, cand.norm_title) >= 93:
+        cbare, cperiod = split_period(cand.title)
+        # "Developer Intern" and "Developer Intern (May 2027)" are one job; (Summer 2027) and (Fall 2027) are two.
+        one_period = bool(period) != bool(cperiod) and fuzz.token_sort_ratio(bare, cbare) >= 97
+        if one_period or fuzz.token_sort_ratio(nt, cand.norm_title) >= 93:
             rl = {norm_title(l) for l in raw.locations}
             cl = {norm_title(l) for l in (cand.locations or [])}
             if not rl or not cl or rl & cl or any(fuzz.partial_ratio(a, b) > 85 for a in rl for b in cl):
@@ -103,6 +115,8 @@ def upsert(s, raw: RawJob, run: Run, is_baseline: bool, window_start: datetime |
         created = job.is_new
     else:
         job.last_seen_at = now
+        if raw.international and not job.international and us_only(job.locations or []):
+            job.international = True
         if job.status == "closed" and not raw.source_key.startswith("sheet:"):  # an old row in a sheet isn't news
             job.status, job.reopened, job.is_new, job.first_run_id = "open", True, True, run.id
             created = True
@@ -113,6 +127,7 @@ def upsert(s, raw: RawJob, run: Run, is_baseline: bool, window_start: datetime |
             job.verified_source = True
             if raw.url:
                 job.apply_url = raw.url
+                job.norm_url, job.requisition_id = norm_url(raw.url), requisition_id(raw.url)
         job.deadline = job.deadline or raw.deadline
         job.salary_text = job.salary_text or raw.salary_text
         job.posted_at = job.posted_at or raw.posted_at
@@ -226,6 +241,8 @@ def _run(kind, adapters, now, use_ai) -> dict:
                 if k in seen_keys:
                     continue
                 seen_keys.add(k)
+                if not sheet and ad.kind != "theirstack" and us_only(raw.locations):  # that search is already Canada only
+                    raw.international = True
                 _, created = upsert(s, raw, run, is_baseline, since if is_baseline else None, now)
                 new += int(created)
             if ad.kind == "theirstack" and raws:

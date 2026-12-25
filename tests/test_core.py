@@ -142,3 +142,37 @@ def test_quiet_hours_and_notification_dedup():
     with db.session_scope() as s:
         assert notify.queue(s, DEFAULT_SETTINGS, "urgent", "k1", "hi", ping=True)
         assert not notify.queue(s, DEFAULT_SETTINGS, "urgent", "k1", "hi again", ping=True)
+
+
+def test_remote_inside_the_us_is_not_a_canadian_job():
+    from app.geo import us_only
+    assert us_only(["United States", "Remote"]) and us_only(["Columbia, South Carolina, United States", "Remote"])
+    assert us_only(["Remote in USA"]) and us_only(["New York, NY"])
+    for home in (["Remote"], [], ["Remote, Canada (LATAM, Canada, USA)"], ["New York, NY", "Toronto, ON"], ["Edmonton, AB, CA"],
+                 ["Toronto, ON, CA, M5H 0A9"], ["Remote, worldwide"]):
+        assert not us_only(home), home
+
+
+def test_one_posting_found_three_ways_is_one_job():
+    from app.db import session_scope
+    from app.models import Run
+    from app.pipeline import upsert
+    now = datetime.now(timezone.utc)
+    site = "https://zorp.wd3.myworkdayjobs.com/"
+    dated = "Software Developer Intern (DevOps) (May 2027 12 Months)"
+    with session_scope() as s:
+        run = Run(kind="manual", status="running", started_at=now)
+        s.add(run)
+        s.flush()
+
+        def add(src, title, company, url, loc):
+            raw = RawJob(source_key=src, source_job_id=src, company=company, title=title, url=url, locations=[loc],
+                         posted_at=now, employment_type="internship", verified_source="workday" in url)
+            return upsert(s, raw, run, False, None, now)[0].id
+        first = add("zg", "Software Developer Intern - Devops", "Zorp", "https://jobright.ai/jobs/info/zorp1", "Mississauga, ON, Canada")
+        assert add("zc", dated, "Zorp", site + "Next-Gen/job/x/Dev_R10826-1", "Mississauga, Canada – Meadowvale Office") == first
+        assert add("zt", dated, "Zorp Referral Job Posting Site", site + "Referral/job/x/Dev_R10826", "Mississauga, Canada") == first
+        assert add("zo", dated, "Quux", "https://quux.wd3.myworkdayjobs.com/a/job/x/Dev_R10826", "Mississauga, Canada") != first
+        summer = add("z1", "Data Intern (Summer 2027)", "Zorp", "https://a.test/1", "Toronto, ON")
+        assert add("z2", "Data Intern (Fall 2028)", "Zorp", "https://a.test/2", "Toronto, ON") != summer
+        s.rollback()

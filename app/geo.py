@@ -26,6 +26,12 @@ def is_canada(loc: str) -> bool:
     return any(c in l for c in CITIES) or any(p in l for p in PROVINCES.values())
 
 
+def us_only(locs: list[str]) -> bool:
+    """Every named place is in the US ("Remote" next to "United States" means remote inside the US)."""
+    places = [l for l in locs or [] if l and l.strip().lower() != "remote"]
+    return bool(places) and all(_US_RX.search(l) and not is_canada(l) for l in places)
+
+
 def remote_scope(locs: list[str], text: str = "") -> str | None:
     """Return 'canada', 'north_america', 'worldwide', 'us_only', 'other_only', 'unclear' or None (not remote)."""
     blob = (" ".join(locs) + " " + (text or "")[:4000]).lower()

@@ -34,6 +34,19 @@ def norm_title(title: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+_PERIOD = re.compile(r"\(([^()]*(?:\b20\d\d\b|\bmonths?\b)[^()]*)\)", re.I)
+
+
+def split_period(title: str) -> tuple[str, str]:
+    """("Developer Intern (May 2027, 12 months)") -> the normalized title without the period, and the period."""
+    return norm_title(_PERIOD.sub(" ", title or "")), norm_title(" ".join(_PERIOD.findall(title or "")))
+
+
+def workday_host(url: str | None) -> str | None:
+    host = urlsplit(url).netloc.lower() if url and "myworkdayjobs.com" in url else ""
+    return host if host.endswith(".myworkdayjobs.com") else None
+
+
 def norm_url(url: str | None) -> str | None:
     if not url:
         return None
