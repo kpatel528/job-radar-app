@@ -67,3 +67,6 @@ class SourceAdapter:
 
     def fetch(self, since: datetime | None, settings: dict) -> list[RawJob]:  # pragma: no cover
         raise NotImplementedError
+
+    def stored(self, s) -> None:
+        """Called once what fetch() returned is saved, with the open session, for a source that keeps notes of its own."""

@@ -76,6 +76,7 @@ Only public APIs, feeds and openly published lists. Nothing is read from behind 
 | Source | What it adds |
 |---|---|
 | Employer directory | About 2,300 employers' own boards on Greenhouse, Lever, Ashby, SmartRecruiters, Workable and Recruitee. Canadian ones are checked first, the rest take turns, and employers found in new job links are added. `python scripts/update_directory.py` refreshes it |
+| Employer career sites | About 330 Canadian-hiring employers on Workday and SuccessFactors whose robots.txt allows automated readers: the sitemap they publish, then the page's own job data. Sites that refuse are left alone |
 | Job lists on GitHub | [Simplify](https://github.com/SimplifyJobs), [vanshb03](https://github.com/vanshb03), [Jobright](https://github.com/jobright-ai), [Zapply](https://github.com/zapplyjobs), [speedyapply](https://github.com/speedyapply), [negarprh](https://github.com/negarprh/Canadian-Tech-Internships-2027), [Bobwillrule](https://github.com/Bobwillrule/Canadian-Internship-List), [Toronto internship radar](https://github.com/krishi-shah/Toronto-AI-ML-internship-radar) |
 | [Job Bank](https://www.jobbank.gc.ca) | Government of Canada postings |
 | [coawp.com](https://coawp.com) | Canadian internships, used under CC BY 4.0 |
@@ -83,8 +84,8 @@ Only public APIs, feeds and openly published lists. Nothing is read from behind 
 | [Adzuna](https://developer.adzuna.com) | Off until you add your own free keys in Settings |
 | TheirStack | Paid per job, off until you add a key. Includes jobs posted on LinkedIn |
 
-**Not covered:** employers on Workday, Oracle, iCIMS, ADP and UKG have no open jobs API, so their roles appear only when a list, Adzuna or
-TheirStack carries them. LinkedIn and Indeed ban automated reading.
+**Not covered:** career sites that refuse automated readers (RBC, for one), and employers on Oracle, iCIMS, ADP and UKG, which have no open jobs API. Their
+roles appear only when a list, Adzuna or TheirStack carries them. LinkedIn and Indeed ban automated reading.
 
 ## Growing past one person
 - Each account has its own jobs, keys, resumes and settings. Sign-up is by invite code until the owner opens it (Settings → Accounts).

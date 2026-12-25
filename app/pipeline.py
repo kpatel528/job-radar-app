@@ -230,6 +230,7 @@ def _run(kind, adapters, now, use_ai) -> dict:
                 new += int(created)
             if ad.kind == "theirstack" and raws:
                 budget.record(s, "data", 0.0, f"theirstack {len(raws)} credits")
+            ad.stored(s)
             sr.status, sr.items_seen, sr.items_new, sr.finished_at = "success", len(raws), new, datetime.now(timezone.utc)
             if src.baseline_taken_at is None:
                 src.baseline_taken_at = now

@@ -211,7 +211,7 @@ function badges(j, full = false) {
   if (j.deadline) b += `<span class="badge b-unclear">Closes ${esc(j.deadline)}</span>`;
   return b;
 }
-const SOURCES = { directory: "Employer directory", jobbank: "Job Bank", himalayas: "Himalayas", jobicy: "Jobicy", remoteok: "Remote OK", adzuna: "Adzuna", theirstack: "TheirStack", "theirstack:linkedin": "LinkedIn, through TheirStack", manual: "Added by you" };
+const SOURCES = { directory: "Employer directory", careers: "Employer career site", jobbank: "Job Bank", himalayas: "Himalayas", jobicy: "Jobicy", remoteok: "Remote OK", adzuna: "Adzuna", theirstack: "TheirStack", "theirstack:linkedin": "LinkedIn, through TheirStack", manual: "Added by you" };
 function sourceName(k) {
   if (SOURCES[k]) return SOURCES[k];
   if (/^theirstack:/.test(k)) return `TheirStack, ${k.slice(11)}`;

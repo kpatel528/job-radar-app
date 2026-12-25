@@ -9,8 +9,8 @@
   Recruitee        https://{token}.recruitee.com/api/offers/   (needs each company's own token from 10 Feb 2027)
 
 directory.json is made by scripts/update_directory.py. The list also grows by itself: any employer whose link another source
-brought in during the last 30 days is checked too. Workday, Oracle, iCIMS and others publish no open jobs API, so they are
-not read here; the GitHub lists, TheirStack and Adzuna cover part of them."""
+brought in during the last 30 days is checked too. Workday and SuccessFactors career sites are
+read in careers.py. Oracle, iCIMS and others publish no open jobs API; the GitHub lists, TheirStack and Adzuna cover part of them."""
 from __future__ import annotations
 
 import asyncio

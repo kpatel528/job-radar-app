@@ -540,7 +540,7 @@ async function pagePrep() {
   const star = await api("/api/assist?kind=star_bank");
   $("#main").innerHTML = `${pageHead("Interview prep", "Prep notes built only from the posting and your verified content bank.")}
     <div class="filters"><select id="pjJob" aria-label="Application to prepare for">${apps.map((a) => `<option value="${a.job.id}" ${a.job.id === jobId ? "selected" : ""}>${esc(a.job.title)} — ${esc(a.job.company)}</option>`).join("")}</select>
-      <input id="pjNotes" placeholder="notes (e.g. 'HackerRank, 90 min, SQL + Python')" style="width:320px"></div>
+      <input id="pjNotes" aria-label="Notes about the interview or test" placeholder="notes (e.g. 'HackerRank, 90 min, SQL + Python')" style="width:320px"></div>
     <div class="filters">${[["technical_prep", "Technical prep"], ["behavioral_prep", "Behavioral prep (STAR)"], ["assessment_helper", "Assessment practice plan"], ["networking", "Networking drafts"]].map(([k, l]) => `<button data-k="${k}">${l}</button>`).join("")}
       <button data-k="star_bank">Rebuild STAR story bank</button> <span id="pjOut" class="small"></span></div>
     <p class="small muted">Uses the writing model with your job + content-bank facts only. Every line is marked ✔ verified (from the posting or your bank) or 💡 recommendation. Messages are drafts: you send them yourself.</p>
@@ -567,7 +567,7 @@ async function pageInsights() {
     <div class="grid">${Object.entries(x.totals).map(([k, v]) => `<div class="card stat"><div class="muted small">${k}</div><div class="n">${v}</div></div>`).join("")}</div>
     <div class="grid">${Object.entries(x.rates).map(([k, v]) => `<div class="card stat"><div class="muted small">${k} rate</div><div class="n">${v == null ? "—" : v + "%"}</div></div>`).join("")}
       <div class="card stat"><div class="muted small">median days to response</div><div class="n">${x.time_to_response_days.median ?? "—"}</div><div class="small muted">n=${x.time_to_response_days.n}</div></div></div>
-    <div class="split"><div><h2>Funnel by track</h2><table class="funnel"><tr><th>Track</th><th>Saved</th><th>Applied</th><th>Responded</th><th>Interview</th><th>Offer</th></tr>
+    <div class="split"><div><h2>Funnel by track</h2><table class="funnel scroll-x"><tr><th>Track</th><th>Saved</th><th>Applied</th><th>Responded</th><th>Interview</th><th>Offer</th></tr>
       ${Object.entries(x.funnel).map(([t, f]) => `<tr><td>${t}</td>${["saved", "applied", "responded", "interview", "offer"].map((k) => `<td>${f[k] || 0}</td>`).join("")}</tr>`).join("") || '<tr><td class="muted">no data</td></tr>'}</table>
       <h2>Applications per week</h2><table>${kv(x.per_week)}</table><h2>Per month</h2><table>${kv(x.per_month)}</table></div>
     <div><h2>By source</h2><table>${kv(x.by_source)}</table><h2>By type</h2><table>${kv(x.by_category)}</table>
