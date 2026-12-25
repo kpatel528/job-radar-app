@@ -232,7 +232,7 @@ def runs():
 
 
 # ---------------- jobs ----------------
-JOB_TABS = ("top", "A", "B", "C", "linkedin", "INTL", "all", "dismissed")
+JOB_TABS = ("top", "A", "B", "C", "linkedin", "sheet", "INTL", "all", "dismissed")
 
 
 @app.get("/api/jobs")
@@ -253,6 +253,8 @@ def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new
                 w += [Job.track == t, Job.international.is_(False), Job.relevance >= cut[f"tab_{t}"]]
             elif t == "linkedin":
                 w.append(Job.sources.any(or_(JobSource.source_key == "theirstack:linkedin", JobSource.source_url.ilike("%linkedin.com/%"))))
+            elif t == "sheet":
+                w.append(Job.sources.any(JobSource.source_key.like("sheet:%")))
             if only_new and t not in ("top", "all", "dismissed"):
                 w.append(Job.is_new.is_(True))
             if kind:

@@ -34,6 +34,39 @@ def us_only(locs: list[str]) -> bool:
     return bool(places) and all(_US_RX.search(l) and not is_canada(l) for l in places)
 
 
+_US_STATES = ("alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|"
+              "louisiana|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|"
+              "new york|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|"
+              "vermont|virginia|washington|west virginia|wisconsin|wyoming")
+_US_NAMES = re.compile(rf"\b({_US_STATES}|san francisco|san jose|los angeles|seattle|chicago|boston|austin|atlanta)\b", re.I)
+_US_CODE = re.compile(r"\bUS\b")
+_QC_RX = re.compile(r"\bQC\b|\b(?i:qu[eé]bec|montr[eé]al|laval|gatineau|longueuil|sherbrooke|brossard|l[eé]vis|trois-rivi[eè]res|saguenay|candiac|"
+                    r"varennes|dorval|pointe-claire|mirabel|terrebonne|boucherville|drummondville)\b")
+_ROC_RX = re.compile(r"\b(" + "|".join(p for p in PROVINCES if p != "QC") + r")\b|\b(?i:"
+                     + "|".join([*(v for k, v in PROVINCES.items() if k != "QC"), *(c for c in CITIES if not _QC_RX.search(c) and c[-1].isalpha())]) + r")\b")
+
+
+def in_quebec(loc: str) -> bool:
+    """Quebec and nowhere else in Canada: "Toronto, ON or Montreal" isn't."""
+    return bool(_QC_RX.search(loc or "")) and not _ROC_RX.search(loc or "")
+
+
+def in_us(loc: str) -> bool:
+    return not is_canada(loc) and bool(_US_RX.search(loc or "") or _US_CODE.search(loc or "") or _US_NAMES.search(loc or ""))
+
+
+_QC_EMPLOYER = re.compile(r"\b(mcgill|concordia university|hec montr[eé]al|polytechnique montr[eé]al|universit[eé] (de montr[eé]al|laval|de sherbrooke))\b", re.I)
+
+
+def blocked(locs: list[str], places: list[str], company: str = "") -> bool:
+    """Every named place is one the person doesn't want ("US", "QC"). A job that is also offered somewhere else stays."""
+    if "QC" in (places or []) and _QC_EMPLOYER.search(company or "") and not any(_ROC_RX.search(l or "") for l in locs or []):
+        return True  # these list a building ("Bronfman Building"), not a town
+    tests = [t for k, t in (("US", in_us), ("QC", in_quebec)) if k in (places or [])]
+    named = [l for l in locs or [] if l and l.strip().lower() != "remote"]
+    return bool(tests and named) and all(any(t(l) for t in tests) for l in named)
+
+
 def remote_scope(locs: list[str], text: str = "") -> str | None:
     """Return 'canada', 'north_america', 'worldwide', 'us_only', 'other_only', 'unclear' or None (not remote)."""
     blob = (" ".join(locs) + " " + (text or "")[:4000]).lower()

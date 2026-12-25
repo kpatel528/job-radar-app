@@ -166,8 +166,8 @@ GTA = {"Company": "Saputo", "Role": "Data Engineer Intern", "Location / mode": "
 
 def test_gta_sheet_rows_and_private_columns():
     sh = PublicSheet("abc", "gta")
-    rows = sh.parse(_csv("gta", GTA, {**GTA, "Role": "Old Intern", "Deadline": "2026-12-01", "Apply URL": "https://x.co/1"}, {"Role": "no company"}), today="2026-12-24")
-    assert len(rows) == 1  # past its deadline / no company: left out
+    rows = sh.parse(_csv("gta", GTA, {**GTA, "Role": "Old Intern", "Deadline": "2026-12-01", "Apply URL": "https://x.co/1"}, {"Role": "no company"}))
+    assert [x.title for x in rows] == ["Data Engineer Intern", "Old Intern"]  # copied as it is, even past its deadline
     r = rows[0]
     assert r.employment_type == "internship" and r.posted_at.date().isoformat() == "2026-11-16" and "private note" not in str(r)
     with pytest.raises(Exception, match="header changed"):
@@ -178,7 +178,7 @@ def test_sheet_sync_adds_only_what_is_missing(monkeypatch):
     _job("Data Engineer Intern", "https://saputo.wd5.myworkdayjobs.com/x/job/Intern_JR68381", company="Saputo")
     sh = PublicSheet("abc", "gta")
     text = _csv("gta", GTA, {**GTA, "Role": "ML Intern", "Apply URL": "https://saputo.wd5.myworkdayjobs.com/x/job/ML_JR99999"})
-    monkeypatch.setattr(sh, "fetch", lambda since, st: sh.parse(text, today="2026-12-24"))
+    monkeypatch.setattr(sh, "fetch", lambda since, st: sh.parse(text))
     first = pipeline.run_pipeline("sheets", [sh], NOON, use_ai=False)
     again = pipeline.run_pipeline("sheets", [sh], NOON + timedelta(hours=6), use_ai=False)
     assert first["new"] == 1 and again["new"] == 0  # a month-old posting is still copied, and never twice
@@ -187,10 +187,10 @@ def test_sheet_sync_adds_only_what_is_missing(monkeypatch):
 
 
 def test_a_sheet_row_is_kept_without_a_job_word_in_its_title(monkeypatch):
-    """Someone picked these rows by hand. The level rule still hides a senior one, and a length in months isn't a level."""
+    """A sheet is copied as it is: no job word, place or level rule applies, and nothing in it is hidden."""
     from app.settings_store import update_settings
     with db.session_scope() as s:
-        update_settings(s, {"job_prefs": {"text": "software", "filters": {"title_terms": ["software"], "countries": ["CA"]}}})
+        update_settings(s, {"job_prefs": {"text": "software", "filters": {"title_terms": ["software"], "countries": ["CA"]}}, "blocked_places": ["US", "QC"]})
     site = "https://zorp.wd3.myworkdayjobs.com/x/job/Toronto/"
     base = {**GTA, "Company": "Zorp", "Location / mode": "Toronto, ON"}
     sh = PublicSheet("abc", "gta")
@@ -199,18 +199,45 @@ def test_a_sheet_row_is_kept_without_a_job_word_in_its_title(monkeypatch):
                 {**base, "Role": "Business Analyst, Summer 2027 (Co-op) - 8 Months (R260031559)", "Apply URL": site + "BA-8_R260031559"},
                 {**base, "Role": "2027 CAE, Summer Risk Analyst (4 months) (R-0000195800)", "Apply URL": site + "Risk_R-0000195800"},
                 {**base, "Role": "Senior Consultant (4 months)", "Apply URL": "https://zorp.test/2"},
-                {**base, "Role": "Consultant Intern, Berlin", "Location / mode": "Berlin, Germany", "Apply URL": "https://zorp.test/3"})
-    monkeypatch.setattr(sh, "fetch", lambda since, st: sh.parse(text, today="2026-12-24"))
+                {**base, "Role": "Consultant Intern, Berlin", "Location / mode": "Berlin, Germany", "Apply URL": "https://zorp.test/3"},
+                {**base, "Role": "Data Intern, Montreal", "Location / mode": "Montreal, QC", "Apply URL": "https://zorp.test/4"})
+    put_away = _job("Data Intern, Montreal", "https://zorp.test/4", company="Zorp")
+    with db.session_scope() as s:
+        s.get(Job, put_away).dismissed = True
+    monkeypatch.setattr(sh, "fetch", lambda since, st: sh.parse(text))
     pipeline.run_pipeline("sheets", [sh], NOON, use_ai=False)
     with db.session_scope() as s:
-        got = {j.title: j.eligibility for j in s.execute(select(Job)).scalars()}
+        got = {j.title: j.eligibility for j in s.execute(select(Job).where(Job.dismissed.is_(False))).scalars()}
     assert got == {"Consultant Intern (May 2027 - 4 Months)": "ok", "Business Analyst, Summer 2027 (Co-op) - 4 Months": "ok",
                    "Business Analyst, Summer 2027 (Co-op) - 8 Months": "ok", "2027 CAE, Summer Risk Analyst (4 months)": "ok",
-                   "Senior Consultant (4 months)": "no"}
+                   "Senior Consultant (4 months)": "unclear", "Consultant Intern, Berlin": "unclear", "Data Intern, Montreal": "ok"}
+
+
+def test_each_sheet_row_is_its_own_job(monkeypatch):
+    base = {**GTA, "Company": "Zorp", "Location / mode": "Toronto, ON"}
+    search = "https://jobs.test/search?q=data"
+    rows = [{**base, "Role": "Developer (Co-op) - 4 Months", "Apply URL": "https://jobs.test/a"}, {**base, "Role": "Developer (Co-op) - 8 Months", "Apply URL": "https://jobs.test/b"},
+            {**base, "Role": "Software Engineer I", "Apply URL": "https://jobs.test/c"}, {**base, "Role": "Software Engineer I", "Apply URL": "https://jobs.test/d"},
+            {**base, "Role": "Data Analyst Intern", "Apply URL": search}, {**base, "Company": "Quux", "Role": "Cloud Co-op", "Apply URL": search}]
+    sh = PublicSheet("abc", "gta")
+    monkeypatch.setattr(sh, "fetch", lambda since, st: sh.parse(_csv("gta", *rows)))
+    assert pipeline.run_pipeline("sheets", [sh], NOON, use_ai=False)["new"] == 6
+    assert pipeline.run_pipeline("sheets", [sh], NOON + timedelta(hours=6), use_ai=False)["new"] == 0
+
+
+def test_us_and_quebec_only_jobs_are_blocked():
+    from app.geo import blocked
+    no = [["New York, NY, United States"], ["San Jose"], ["US-MD-Fort Meade"], ["Florida", "Remote in USA"], ["Montréal, QC", "Remote"], ["Candiac"],
+          ["Saint-Aubert, Québec, CA"], ["Montreal, QC, Canada", "Boston, MA"], ["Sun Life Montreal Metcalfe"]]
+    yes = [["Toronto, ON or Montreal"], ["Ottawa", "Montreal"], ["San Jose, CA", "Canada"], ["Remote"], [], ["Toronto, Ontario, CA"], ["London, England"],
+           ["Vancouver, BC"], ["Victoria, BC"], ["Remote, Canada"]]
+    assert [x for x in no if not blocked(x, ["US", "QC"])] == [] and [x for x in yes if blocked(x, ["US", "QC"])] == []
+    assert blocked(["Bronfman Building"], ["QC"], "McGill University") and not blocked(["Bronfman Building"], ["US"], "McGill University")
+    assert not blocked(["Boston, MA"], []) and not blocked(["Montreal, QC"], ["US"])
 
 
 def test_a_contract_in_months_is_not_an_internship():
-    rows = PublicSheet("abc", "gta").parse(_csv("gta", {**GTA, "Role": "IT Support Technician (6-Month Contract)", "Term": ""}, {**GTA, "Role": "QA Intern (12-month contract)"}), today="2026-12-24")
+    rows = PublicSheet("abc", "gta").parse(_csv("gta", {**GTA, "Role": "IT Support Technician (6-Month Contract)", "Term": ""}, {**GTA, "Role": "QA Intern (12-month contract)"}))
     assert [r.employment_type for r in rows] == ["fulltime", "internship"]
 
 

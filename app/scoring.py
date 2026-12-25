@@ -199,6 +199,8 @@ def score_job(job: dict, profile: dict, settings: dict, now: datetime | None = N
     entry, level_reason = job_level(job, yrs)
     if settings.get("entry_level_only", True) and not entry:
         reasons_no.insert(0, level_reason)
+    if job.get("sheet"):  # a shared sheet's row is always shown; what would have hidden it becomes something to check
+        reasons_no, reasons_unclear = [], reasons_no + reasons_unclear
     eligibility = "no" if reasons_no else ("unclear" if reasons_unclear else "ok")
 
     # ---- skills (35) ----

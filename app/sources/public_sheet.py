@@ -1,7 +1,7 @@
 """Read-only public Google Sheets (other people's job trackers). Their personal columns are ignored. Never written to.
 
 Unlike the other sources these are copied whole, not only the last 24 hours: every row Job Radar doesn't have yet,
-except rows whose deadline has passed. The usual level and fit rules still decide what is shown."""
+as it is. No filter applies to them, and all of them are shown."""
 from __future__ import annotations
 
 import csv
@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 
 import httpx
 
-from ..config import TZ
 from ..normalize import norm_url
 from .base import RawJob, SourceAdapter, SourceError
 
@@ -58,7 +57,7 @@ class PublicSheet(SourceAdapter):
             raise SourceError(f"sheet fetch failed: {e}") from e
         return self.parse(r.text)
 
-    def parse(self, text: str, today: str | None = None) -> list[RawJob]:
+    def parse(self, text: str) -> list[RawJob]:
         rows, want, cols = list(csv.reader(io.StringIO(text))), self.layout["header"], self.layout["cols"]
         if not rows:
             raise SourceError("sheet empty")
@@ -66,8 +65,7 @@ class PublicSheet(SourceAdapter):
         if header[: len(want)] != want:
             raise SourceError(f"sheet header changed: {header[:14]} — refusing to import")
         idx = {h: i for i, h in enumerate(header)}
-        today = today or f"{datetime.now(TZ):%Y-%m-%d}"
-        out = []
+        out, ids = [], set()
         for row in rows[1:]:
             def g(k, row=row):
                 i = idx.get(cols.get(k, ""), 10**6)
@@ -76,14 +74,16 @@ class PublicSheet(SourceAdapter):
             if not company or not title:
                 continue
             link = link if re.match(r"https?://", link) else ""
+            rid = (g("id") or norm_url(link) or f"{company}|{title}|{g('location')}")[:400]
+            if rid in ids:  # two rows with one link (a search page's, say) are still two rows
+                rid = f"{rid[:250]}|{company}|{title}"[:400]
+            ids.add(rid)
             closes = re.search(r"\d{4}-\d{2}-\d{2}", g("deadline"))
-            if closes and closes[0] < today:
-                continue  # already closed
             about = f"{g('type')} {title}"
             intern = re.search(r"intern|co-?op|summer|student", about, re.I) or (
                 re.search(r"\bmonth|\bmo\b", about, re.I) and not re.search(r"contract", about, re.I))
             out.append(RawJob(
-                source_key=self.key, source_job_id=(g("id") or norm_url(link) or f"{company}|{title}|{g('location')}")[:400],
+                source_key=self.key, source_job_id=rid,
                 company=company, title=_NUMBER.sub("", title) or title, url=link or None,
                 locations=[g("location")] if g("location") else [], posted_at=_date(g("posted")),
                 employment_type="internship" if intern else "fulltime", deadline=closes[0] if closes else None, term=g("term") or None,

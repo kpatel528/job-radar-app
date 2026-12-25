@@ -23,6 +23,7 @@ DEFAULT_SETTINGS: dict = {
     "schedule": {"main_runs": ["11:00", "18:00"], "international_run": "07:30", "skip_if_manual_within_min": 60},
     "sheet_sync": {"times": ["12:03", "18:00"]},  # copy new rows from the shared job sheets (Toronto time)
     "freshness": {"first_run_hours": 24, "overlap_hours": 2, "max_age_hours": 24},  # jobs posted longer ago are never kept
+    "blocked_places": [],  # "US" and/or "QC": jobs offered only there are never kept
     "entry_level_only": True,  # only internships / co-ops / new-grad roles are eligible
     "tailor_model": "openai:gpt-6.2-sol",  # Resume Studio's default model (pick another in the Tailor tab)
     "budget": {"total_monthly": 40.0, "data_monthly": 19.0, "ai_monthly": 21.0, "daily": 3.0, "confirm_single_request_over": 0.75},

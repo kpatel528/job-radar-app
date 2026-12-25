@@ -383,7 +383,7 @@ async function pageToday() {
 }
 
 // ---------------- Jobs ----------------
-const TABS = [["top", "Top picks"], ["A", "Quant"], ["B", "SWE / Data"], ["C", "IT"], ["linkedin", "LinkedIn"], ["INTL", "International"], ["all", "Everything"], ["dismissed", "Dismissed"]];
+const TABS = [["top", "Top picks"], ["A", "Quant"], ["B", "SWE / Data"], ["C", "IT"], ["linkedin", "LinkedIn"], ["sheet", "Shared sheets"], ["INTL", "International"], ["all", "Everything"], ["dismissed", "Dismissed"]];
 // An empty list says why it is empty and offers the way out.
 function noJobs(res) {
   const all = `<button data-set="tab:all">Show everything (${res.counts?.all ?? 0})</button>`;
@@ -402,7 +402,7 @@ async function pageJobs() {
   const typing = document.activeElement?.id === "fQ", keep = $(".jrow.kfocus")?.dataset.id;
   $("#main").innerHTML = `
     ${pageHead("Jobs", `${res.jobs.length}${res.more ? "+" : ""} ${res.jobs.length === 1 ? "job" : "jobs"}${res.hidden_ineligible ? `, ${res.hidden_ineligible} you're not eligible for hidden` : ""}`, `<button class="ghost sm keys-btn" data-do="shortcuts">Keyboard shortcuts <span class="kbd">?</span></button>`)}
-    <div class="tabs" role="tablist" aria-label="Kind of job">${TABS.map(([k, l]) => `<button role="tab" aria-selected="${state.tab === k}" class="${state.tab === k ? "on" : ""}" data-tab="${k}">${l}<span class="count">${res.counts?.[k] ?? ""}</span></button>`).join("")}</div>
+    <div class="tabs" role="tablist" aria-label="Kind of job">${TABS.filter(([k]) => k !== "sheet" || res.counts?.sheet || state.tab === k).map(([k, l]) => `<button role="tab" aria-selected="${state.tab === k}" class="${state.tab === k ? "on" : ""}" data-tab="${k}">${l}<span class="count">${res.counts?.[k] ?? ""}</span></button>`).join("")}</div>
     <div class="filters">
       <input id="fQ" type="search" placeholder="Title, company or description" aria-label="Filter jobs" value="${esc(state.q)}">
       <select id="fSort" aria-label="Order"><option value="best">Best match first</option><option value="newest" ${state.sort === "newest" ? "selected" : ""}>Newest first</option></select>

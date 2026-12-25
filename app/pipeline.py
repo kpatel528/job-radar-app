@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -12,7 +13,7 @@ from sqlalchemy import select
 from . import budget, llm, notify, prefs, scoring
 from .config import TZ, load_profile
 from .db import session_scope
-from .geo import us_only
+from .geo import blocked, us_only
 from .models import AuditLog, Company, Job, JobSource, Run, Source, SourceRun
 from .normalize import canonical_key, norm_company, norm_title, norm_url, requisition_id, split_period, workday_host
 from .settings_store import get_settings
@@ -44,36 +45,53 @@ def get_company(s, name: str) -> Company:
     return c
 
 
+_MONTHS = re.compile(r"(\d+(?:\s*[-–]\s*\d+)?)[\s-]*months?\b", re.I)
+
+
 def find_existing(s, raw: RawJob, company: Company) -> Job | None:
     js = s.execute(select(JobSource).where(JobSource.source_key == raw.source_key,
                                            JobSource.source_job_id == raw.source_job_id)).scalar_one_or_none()
     if js:
         return js.job
+    sheet = raw.source_key.startswith("sheet:")
+
+    def own_row(cand: Job) -> bool:
+        """Each row of a sheet is a job of its own, unless it is the same employer's same link and title again.
+        Sheets also put one search page's link on several employers' jobs."""
+        if not sheet:
+            return False
+        alike = fuzz.token_sort_ratio(norm_title(raw.title), cand.norm_title)
+        if cand.company_id != company.id and alike < 70:
+            return True
+        same = cand.company_id == company.id and alike >= 90 and norm_url(raw.url) and norm_url(raw.url) == cand.norm_url
+        return not same and s.execute(select(JobSource.id).where(JobSource.job_id == cand.id, JobSource.source_key == raw.source_key)).first() is not None
     key = canonical_key(raw.company, raw.title, raw.url, raw.locations)
     j = s.execute(select(Job).where(Job.canonical_key == key)).scalar_one_or_none()
-    if j:
+    if j and not own_row(j):
         return j
     nu = norm_url(raw.url)
     if nu:
-        j = s.execute(select(Job).where(Job.norm_url == nu)).scalars().first()
-        if j:
-            return j
+        for j in s.execute(select(Job).where(Job.norm_url == nu).order_by(Job.id)).scalars():
+            if not own_row(j):
+                return j
     # One Workday posting can sit on several of an employer's sites (its public one, a referral one), and feeds then
     # name the employer after the site. The host and the requisition number are the same on all of them.
     host, rid = workday_host(raw.url), requisition_id(raw.url)
     if host and rid:
         for cand in s.execute(select(Job).where(Job.requisition_id == rid)).scalars():
-            if workday_host(cand.apply_url) == host:
+            if workday_host(cand.apply_url) == host and not own_row(cand):
                 return cand
     nt = norm_title(raw.title)
     bare, period = split_period(raw.title)
+    months = _MONTHS.findall(raw.title)
 
     def other_opening(cand: Job) -> bool:
         """Two requisition numbers on one Workday site are two openings, however alike the titles ("4 Months", "8 Months")."""
         crid = requisition_id(cand.apply_url)
         return bool(host and rid and crid and crid != rid and workday_host(cand.apply_url) == host)
     for cand in s.execute(select(Job).where(Job.company_id == company.id)).scalars():
-        if other_opening(cand):
+        cmonths = _MONTHS.findall(cand.title)
+        if other_opening(cand) or (months and cmonths and months != cmonths):  # "4 Months" and "8 Months" are two openings
             continue
         cbare, cperiod = split_period(cand.title)
         # "Developer Intern" and "Developer Intern (May 2027)" are one job; (Summer 2027) and (Fall 2027) are two.
@@ -81,7 +99,7 @@ def find_existing(s, raw: RawJob, company: Company) -> Job | None:
         if one_period or fuzz.token_sort_ratio(nt, cand.norm_title) >= 93:
             rl = {norm_title(l) for l in raw.locations}
             cl = {norm_title(l) for l in (cand.locations or [])}
-            if not rl or not cl or rl & cl or any(fuzz.partial_ratio(a, b) > 85 for a in rl for b in cl):
+            if (not rl or not cl or rl & cl or any(fuzz.partial_ratio(a, b) > 85 for a in rl for b in cl)) and not own_row(cand):
                 return cand
     return None
 
@@ -104,11 +122,14 @@ def upsert(s, raw: RawJob, run: Run, is_baseline: bool, window_start: datetime |
     job = find_existing(s, raw, company)
     created = False
     if job is None:
+        key = canonical_key(raw.company, raw.title, raw.url, raw.locations)
+        if s.execute(select(Job.id).where(Job.canonical_key == key)).first():  # a sheet's second row for a like-named job
+            key = f"{key}|{raw.source_job_id}"
         job = Job(company_id=company.id, title=raw.title, norm_title=norm_title(raw.title), locations=raw.locations,
                   employment_type=raw.employment_type, term=raw.term, posted_at=raw.posted_at, first_seen_at=now,
                   last_seen_at=now, deadline=raw.deadline, salary_text=raw.salary_text, description=raw.description,
                   apply_url=raw.url, norm_url=norm_url(raw.url), requisition_id=requisition_id(raw.url),
-                  canonical_key=canonical_key(raw.company, raw.title, raw.url, raw.locations),
+                  canonical_key=key,
                   sponsorship=raw.sponsorship, verified_source=raw.verified_source, international=raw.international,
                   first_run_id=run.id)
         if is_baseline:
@@ -153,17 +174,19 @@ def job_dict(j: Job) -> dict:
             "description": j.description, "employment_type": j.employment_type, "sponsorship": j.sponsorship,
             "posted_at": _as_utc(j.posted_at), "deadline": j.deadline, "verified_source": j.verified_source,
             "international": j.international, "watchlist": bool(j.company and j.company.watchlist),
-            "extraction": j.extraction or {}, "curated_entry": _curated(j)}
+            "extraction": j.extraction or {}, **_lists(j)}
 
 
-def _curated(j: Job) -> bool:
-    """True when a curated new-grad / internship list (the GitHub Simplify-format lists) published this job."""
+def _lists(j: Job) -> dict:
+    """curated_entry: a curated new-grad / internship list (the GitHub Simplify-format lists) published this job.
+    sheet: it is a row of a shared job sheet, which is always shown."""
     from sqlalchemy.orm import object_session
     s = object_session(j)
     if s is None or j.id is None:
-        return False
+        return {}
     keys = s.execute(select(JobSource.source_key).where(JobSource.job_id == j.id)).scalars().all()
-    return any(k.startswith("github:") for k in keys)  # not jobright: its "new grad" means 0-2 years
+    return {"curated_entry": any(k.startswith("github:") for k in keys),  # not jobright: its "new grad" means 0-2 years
+            "sheet": any(k.startswith("sheet:") for k in keys)}
 
 
 def apply_score(j: Job, profile: dict, settings: dict) -> None:
@@ -242,9 +265,9 @@ def _run(kind, adapters, now, use_ai) -> dict:
                 have = set(s.execute(select(JobSource.source_job_id).where(JobSource.source_key == ad.key)).scalars())
                 raws = [r for r in raws if r.source_job_id not in have]
             too_old = 0 if sheet else sum(1 for r in raws if not fresh_enough(r.posted_at, now, max_age))
-            # Someone picked every row of a sheet by hand, so the job words don't apply to it. Its places, levels and left-out words do.
-            fits = {**wants, "title_terms": []} if sheet and wants else wants
-            raws = [r for r in raws if (sheet or fresh_enough(r.posted_at, now, max_age)) and prefs.matches(r, fits)]
+            if not sheet:  # a sheet is copied as it is: no filter of any kind
+                raws = [r for r in raws if fresh_enough(r.posted_at, now, max_age) and prefs.matches(r, wants)
+                        and not blocked(r.locations, settings["blocked_places"], r.company)]
             for raw in raws:
                 k = (raw.source_key, raw.source_job_id)
                 if k in seen_keys:
@@ -252,7 +275,11 @@ def _run(kind, adapters, now, use_ai) -> dict:
                 seen_keys.add(k)
                 if not sheet and ad.kind != "theirstack" and us_only(raw.locations):  # that search is already Canada only
                     raw.international = True
-                _, created = upsert(s, raw, run, is_baseline, since if is_baseline else None, now)
+                job, created = upsert(s, raw, run, is_baseline, since if is_baseline else None, now)
+                if sheet:  # also one that was here already, but hidden or put away by an earlier clean start
+                    job.dismissed = False
+                    s.flush()
+                    apply_score(job, profile, settings)
                 new += int(created)
             if ad.kind == "theirstack" and raws:
                 budget.record(s, "data", 0.0, f"theirstack {len(raws)} credits")
