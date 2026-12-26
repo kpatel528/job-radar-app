@@ -317,3 +317,86 @@ def test_the_owner_account_cannot_be_deleted(site):
 def test_privacy_page_is_open_to_everyone(site):
     r = _client(site).get("/privacy", follow_redirects=False)
     assert r.status_code == 200 and "not end-to-end encryption" in r.text
+
+
+# ---------------- a forgotten password ----------------
+def _reset(app, **body):
+    c = _client(app)
+    return c, c.post("/api/reset", json={"new": "a-brand-new-password", **body}, headers=H)
+
+
+def test_recovery_code_sets_a_new_password_once(site):
+    a, r = _signup(site, "a@example.com")
+    code = r.json()["recovery_code"]
+    with db.session_scope() as s:
+        u = s.execute(select(User).where(User.email == "a@example.com")).scalar_one()
+        assert code not in (u.recovery_hash or "") and len(u.recovery_hash) == 64
+    assert _reset(site, email="a@example.com", code="AAAAA-AAAAA-AAAAA-AAAAA")[1].status_code == 403
+    assert _reset(site, email="a@example.com", code="")[1].status_code == 403
+    c, r = _reset(site, email="A@Example.com ", code=code.lower().replace("-", " "))  # typed by hand
+    assert r.status_code == 200 and r.json()["recovery_code"] != code
+    assert c.get("/api/me").json()["email"] == "a@example.com"
+    assert a.get("/api/me").status_code == 401  # whoever was signed in is out
+    assert _reset(site, email="a@example.com", code=code)[1].status_code == 403  # used
+    for pw, want in (("a-good-password", 401), ("a-brand-new-password", 200)):
+        assert _client(site).post("/api/login", json={"email": "a@example.com", "password": pw}, headers=H).status_code == want
+
+
+def test_reset_says_the_same_with_or_without_an_account(site):
+    _signup(site, "a@example.com")
+    known, unknown = (_reset(site, email=e, code="X")[1] for e in ("a@example.com", "nobody@example.com"))
+    assert (known.status_code, known.text) == (unknown.status_code, unknown.text) == (403, known.text)
+    assert _reset(site, email="owner", code="none")[1].status_code == 403
+
+
+def test_reset_guessing_is_stopped(site):
+    codes = [_client(site).post("/api/reset", json={"email": "a@b.co", "code": "x", "new": "a-brand-new-password"}, headers={**H, "x-forwarded-for": f"9.9.9.{i}"}).status_code for i in range(12)]
+    assert 429 in codes and codes[0] == 403
+
+
+def test_owner_can_make_a_reset_link_that_works_once(site, monkeypatch):
+    import time
+    a, _ = _signup(site, "a@example.com")
+    o = _client(site)
+    o.post("/api/login", json={"password": "owner-password-123"}, headers=H)
+    uid = o.get("/api/admin/signup").json()["users"][0]["id"]
+    make = lambda: o.post(f"/api/admin/users/{uid}/reset-link", headers=H).json()["path"].split("#reset=")[1]  # noqa: E731
+    assert a.post(f"/api/admin/users/{uid}/reset-link", headers=H).status_code == 403
+    assert o.post("/api/admin/users/1/reset-link", headers=H).status_code == 400
+    link = make()
+    assert _reset(site, link=f"{uid}.wrong")[1].status_code == 403 and _reset(site, link="1.none")[1].status_code == 403
+    assert _reset(site, link=link)[1].status_code == 200 and _reset(site, link=link)[1].status_code == 403
+    old = make()
+    with db.session_scope() as s:
+        s.get(User, uid).reset_until = int(time.time()) - 1
+    assert _reset(site, link=old)[1].status_code == 403
+
+
+def test_disabled_accounts_cannot_reset(site):
+    _, r = _signup(site, "a@example.com")
+    with db.session_scope() as s:
+        s.execute(select(User).where(User.email == "a@example.com")).scalar_one().disabled = True
+    assert _reset(site, email="a@example.com", code=r.json()["recovery_code"])[1].status_code == 403
+
+
+def test_a_new_code_from_settings_replaces_the_old_one(site):
+    a, r = _signup(site, "a@example.com")
+    assert a.post("/api/account/recovery-code", json={"password": "wrong"}, headers=H).status_code == 403
+    new = a.post("/api/account/recovery-code", json={"password": "a-good-password"}, headers=H).json()["recovery_code"]
+    assert a.get("/api/me").json()["recovery"] is True
+    assert _reset(site, email="a@example.com", code=r.json()["recovery_code"])[1].status_code == 403
+    assert _reset(site, email="a@example.com", code=new)[1].status_code == 200
+
+
+def test_every_account_can_connect_its_own_gmail(site):
+    from app import mail, outbox
+    a, _ = _signup(site, "a@example.com")
+    for k, v in (("gmail_address", "a@gmail.test"), ("gmail_app_password", "abcd efgh ijkl mnop")):
+        assert a.post(f"/api/secrets/{k}", json={"value": v}, headers=H).status_code == 200
+    uid = a.get("/api/me").json()["id"]
+    with tenancy.acting_as(uid):
+        assert mail.configured() and outbox.me_address() == "a@gmail.test"
+    assert not mail.configured()  # the owner's own Gmail is a separate matter
+    assert "abcd" not in a.get("/api/secrets").text
+    from app.config import WEB_DIR
+    assert '["setup", "Get started"], ["keys", "Gmail & API keys"]' in (WEB_DIR / "app.js").read_text()  # where "Connect Gmail" leads

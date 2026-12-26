@@ -14,14 +14,26 @@
   <img class="logo" src="/static/favicon.svg" alt="">
   <h1 id="ttl">Sign in to Job Radar</h1>
   <p class="muted small" id="sub">Your private intern and new-grad job search.</p>
-  <label class="field" style="margin:16px 0 12px"><span>Email <span class="muted">(leave empty if you're the site owner)</span></span><input type="email" id="em" autocomplete="username"></label>
-  <label class="field" style="margin:0 0 12px"><span>Password</span><input type="password" id="pw" autocomplete="current-password" autofocus required minlength="1"></label>
+  <label class="field" id="emWrap" style="margin:16px 0 12px"><span>Email <span class="muted" id="emHint">(leave empty if you're the site owner)</span></span><input type="email" id="em" autocomplete="username"></label>
+  <label class="field" id="codeWrap" style="margin:0 0 12px" hidden><span>Recovery code</span><input type="text" id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX"></label>
+  <label class="field" style="margin:0 0 12px"><span id="pwLbl">Password</span><input type="password" id="pw" autocomplete="current-password" autofocus required minlength="1"></label>
   <label class="field" id="invWrap" style="margin:0 0 12px" hidden><span>Invite code</span><input type="text" id="inv" autocomplete="off" spellcheck="false"></label>
   <button class="primary block" type="submit" id="go">Sign in</button>
   <p class="small" style="margin:12px 0 0" id="swWrap" hidden><a href="#" id="sw">New here? Create an account</a></p>
+  <p class="small" style="margin:8px 0 0" id="fgWrap"><a href="#" id="fg">Forgot your password?</a></p>
+  <p class="small muted" id="lost" style="margin:12px 0 0" hidden>Lost the code too? Ask the person who runs this site for a reset link.</p>
   <p class="tiny muted" style="margin:12px 0 0"><a href="/privacy">What is stored, and who can see it</a></p>
   <p id="err" class="small" role="alert" aria-live="assertive" style="color:var(--bad);min-height:1.5em;margin:10px 0 0"></p>
 </form>
+<section class="card box" id="done" hidden>
+  <img class="logo" src="/static/favicon.svg" alt="">
+  <h1 id="dTtl" tabindex="-1">Save your recovery code</h1>
+  <p class="small">If you forget your password, this code is how you get back in. It's shown only once.</p>
+  <p style="font:600 17px/1.5 ui-monospace,monospace;text-align:center;padding:12px;border:1px solid var(--line);border-radius:10px;user-select:all;overflow-wrap:anywhere" id="rc"></p>
+  <div class="actionbar"><button type="button" id="rcCopy">Copy</button><button type="button" id="rcSave">Download</button></div>
+  <label class="small" style="display:block;margin:12px 0"><input type="checkbox" id="rcOk"> I've saved it</label>
+  <button class="primary block" type="button" id="rcGo" disabled>Continue</button>
+</section>
 </main>
 <script src="/static/login.js?v=1"></script>
 </body>

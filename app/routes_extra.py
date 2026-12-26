@@ -31,7 +31,7 @@ OPEN_PATHS = ("/login", "/api/login", "/api/discord/interactions", "/api/cron/",
 
 
 # ---------------- sessions and accounts ----------------
-OPEN_PATHS = OPEN_PATHS + ("/api/signup", "/api/signup/info")
+OPEN_PATHS = OPEN_PATHS + ("/api/signup", "/api/signup/info", "/api/reset")
 
 
 def _session_key() -> bytes:
@@ -216,13 +216,68 @@ def signup(body: SignupIn, request: Request):
             raise HTTPException(429, "Too many sign-ups from this network. Try again in an hour.")
         if s.execute(select(User).where(User.email == email)).scalar_one_or_none():
             raise HTTPException(409, "An account with that email already exists. Sign in instead.")
-        u = User(email=email, pw_hash=_hash_pw(body.password), sessions_from=int(time.time()))  # an older sign-in can never fit a new account
+        code, hashed = _new_code()
+        u = User(email=email, recovery_hash=hashed, pw_hash=_hash_pw(body.password), sessions_from=int(time.time()))  # an older sign-in can never fit a new account
         s.add(u)
         s.flush()
         uid = u.id
         with tenancy.acting_as(uid):
             s.add(AuditLog(kind="signup", detail={"who": _who(request)}))
-    return _set_cookie(JSONResponse({"ok": True}), request, uid)
+    return _set_cookie(JSONResponse({"ok": True, "recovery_code": code}), request, uid)
+
+
+# ---------------- a forgotten password ----------------
+# No email is sent: this site has no mail service of its own. Each account has a recovery code, shown once, and the owner can
+# make a link for someone who lost theirs. Both work once. Only their hashes are stored; they are random, so a plain hash is enough.
+CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I to mix up
+LINK_HOURS = 24
+
+
+def _hash_code(code: str) -> str:
+    import re
+    return hashlib.sha256(re.sub(r"[^A-Z0-9]", "", code.upper()).encode()).hexdigest()
+
+
+def _new_code() -> tuple[str, str]:
+    code = "-".join("".join(secrets_mod.choice(CODE_LETTERS) for _ in range(5)) for _ in range(4))
+    return code, _hash_code(code)
+
+
+class ResetIn(BaseModel):
+    new: str = Field(max_length=200)
+    email: str = Field(default="", max_length=260)
+    code: str = Field(default="", max_length=60)
+    link: str = Field(default="", max_length=120)  # "<user id>.<random>", from the owner's link
+
+
+@router.post("/api/reset")
+def reset_password(body: ResetIn, request: Request):
+    """A new password, for someone who can't sign in. Ends every sign-in, and gives a new recovery code."""
+    uid, _, token = body.link.partition(".")
+    email = body.email.strip().lower()
+    if not (security.hit(f"reset:{_who(request)}", 10, 900) and security.hit(f"reset-acct:{_digest(uid if body.link else email)}", 10, 900)):
+        raise HTTPException(429, "Too many tries. Wait 15 minutes.")
+    if len(body.new) < 10:
+        raise HTTPException(400, "Use a password of at least 10 characters.")
+    with db.session_scope() as s:
+        if body.link:
+            u = s.get(User, int(uid)) if uid.isascii() and uid.isdigit() and len(uid) < 10 else None
+            stored = u.reset_hash if u and (u.reset_until or 0) > time.time() else None
+            given, wrong = hashlib.sha256(token.encode()).hexdigest(), "This link has been used or is too old. Ask the person who runs this site for a new one."
+        else:
+            u = s.execute(select(User).where(User.email == email)).scalar_one_or_none()
+            stored, given, wrong = u.recovery_hash if u else None, _hash_code(body.code), "That email and recovery code don't match."
+        if not hmac.compare_digest(stored or "none", given) or u.disabled or u.id == tenancy.OWNER:
+            raise HTTPException(403, wrong)
+        code, u.recovery_hash = _new_code()
+        u.pw_hash, u.reset_hash, u.reset_until = _hash_pw(body.new), None, None
+        _end_sessions(u)
+        u.last_login_at = datetime.now(timezone.utc)
+        uid, start = u.id, u.sessions_from
+        with tenancy.acting_as(uid):
+            s.add(AuditLog(kind="password_reset", detail={"by": "link" if body.link else "code"}))
+            s.flush()
+    return _set_cookie(JSONResponse({"ok": True, "recovery_code": code}), request, uid, start)
 
 
 @router.get("/api/me")
@@ -232,7 +287,7 @@ def me():
         return {"id": uid, "email": None, "owner": True, "cloud": runtime.CLOUD, "sign_in": runtime.login_required()}
     with db.session_scope() as s:
         u = s.get(User, uid)
-        return {"id": uid, "email": u.email if u else None, "owner": False, "cloud": runtime.CLOUD, "sign_in": True}
+        return {"id": uid, "email": u.email if u else None, "recovery": bool(u and u.recovery_hash), "owner": False, "cloud": runtime.CLOUD, "sign_in": True}
 
 
 @router.post("/api/logout")
@@ -283,6 +338,23 @@ def sign_out_everywhere(request: Request):
 
 class DeleteIn(BaseModel):
     password: str = Field(max_length=200)
+
+
+@router.post("/api/account/recovery-code")
+def new_recovery_code(body: DeleteIn):
+    """Shown once. Replaces the earlier code."""
+    uid = tenancy.current()
+    if uid == tenancy.OWNER:
+        raise HTTPException(400, "The owner's password is JR_PASSWORD on the server, so it needs no code.")
+    if not security.hit(f"password:{uid}", 10, 900):
+        raise HTTPException(429, "Too many attempts. Wait 15 minutes.")
+    with db.session_scope() as s:
+        u = s.get(User, uid)
+        if not _check_pw(body.password, u.pw_hash):
+            raise HTTPException(403, "That isn't your current password.")
+        code, u.recovery_hash = _new_code()
+        s.add(AuditLog(kind="recovery_code_made", detail={}))
+    return {"recovery_code": code}
 
 
 @router.post("/api/account/delete")
@@ -341,6 +413,22 @@ def admin_disable(uid: int, disabled: bool = True):
             raise HTTPException(404)
         u.disabled = disabled
     return {"ok": True}
+
+
+@router.post("/api/admin/users/{uid}/reset-link")
+def admin_reset_link(uid: int):
+    """For someone who lost their recovery code. The owner sends it to them; it works once, for a day."""
+    owner_only()
+    if uid == tenancy.OWNER:
+        raise HTTPException(400, "The owner's password is JR_PASSWORD on the server.")
+    token = secrets_mod.token_urlsafe(32)
+    with db.session_scope() as s:
+        u = s.get(User, uid)
+        if not u:
+            raise HTTPException(404)
+        u.reset_hash, u.reset_until = hashlib.sha256(token.encode()).hexdigest(), int(time.time()) + LINK_HOURS * 3600
+        s.add(AuditLog(kind="reset_link_made", detail={"for": uid}))
+    return {"path": f"/login#reset={uid}.{token}", "hours": LINK_HOURS}  # after the #, so it never reaches a server log
 
 
 def owner_only() -> None:

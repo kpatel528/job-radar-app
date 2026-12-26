@@ -21,7 +21,7 @@ CI runs the tests on SQLite and Postgres, `ruff`, `bandit`, `pip-audit`, `gitlea
 
 ## Known limits
 
-- There is no two-factor sign-in and no password reset by email. The owner can disable an account, and people can delete their own.
+- There is no two-factor sign-in. A forgotten password is reset with a recovery code shown at sign-up, or a one-time link the owner makes; no email is sent. The owner can disable an account, and people can delete their own.
 - Data is not end-to-end encrypted: whoever runs the server can reach what is stored on it. The site says so at `/privacy`.
 - Behind your own proxy, make sure it overwrites `X-Forwarded-For`. The per-network limits trust it (Vercel overwrites it).
 - `style-src` allows inline styles.

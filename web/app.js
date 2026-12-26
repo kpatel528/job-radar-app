@@ -1005,7 +1005,7 @@ async function pageSettings() {
   state.me ||= await api("/api/me");
   const tabs = state.me.owner
     ? [["setup", "Get started"], ["keys", "API keys"], ["discord", "Discord bot"], ["extension", "Extension"], ...(state.me.cloud ? [["accounts", "Accounts"]] : []), ["scoring", "Scoring & budget"], ["advanced", "Resume, AI & data"], ...(state.me.sign_in ? [["security", "Sign-in"]] : [])]
-    : [["setup", "Get started"], ["extension", "Extension"], ["scoring", "Scoring & budget"], ["security", "Sign-in"]];
+    : [["setup", "Get started"], ["keys", "Gmail & API keys"], ["extension", "Extension"], ["scoring", "Scoring & budget"], ["security", "Sign-in"]];
   if (!tabs.some(([k]) => k === state.settingsTab)) state.settingsTab = "setup";
   $("#main").innerHTML = `${pageHead("Settings")}<div class="tabs">${tabs.map(([k, l]) => `<button data-st="${k}" class="${state.settingsTab === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="stBody"></div>`;
   $$("[data-st]").forEach((b) => (b.onclick = () => { state.settingsTab = b.dataset.st; pageSettings(); }));
@@ -1108,10 +1108,17 @@ settingsTabs.accounts = async (el) => {
       <p class="tiny muted">Everyone gets their own jobs, keys, resumes and settings. They use their own Anthropic and TheirStack keys, never yours.</p></div>
     <div class="card"><h2>Accounts (${a.users.length})</h2>${a.users.length ? `<table class="tbl"><thead><tr><th>Email</th><th>Joined</th><th>Last sign-in</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>
       ${a.users.map((u) => `<tr><td>${esc(u.email)}${u.disabled ? " (disabled)" : ""}</td><td>${fmtDate(u.created_at)}</td><td>${fmtDate(u.last_login_at)}</td>
-        <td><button class="sm ghost" data-uid="${u.id}" data-dis="${u.disabled ? 0 : 1}">${u.disabled ? "Enable" : "Disable"}</button></td></tr>`).join("")}</tbody></table>` : `<p class="small muted">No one else has signed up yet.</p>`}</div>`;
+        <td><button class="sm ghost" data-uid="${u.id}" data-dis="${u.disabled ? 0 : 1}">${u.disabled ? "Enable" : "Disable"}</button> <button class="sm ghost" data-reset="${u.id}" data-email="${esc(u.email)}">Reset link</button></td></tr>`).join("")}</tbody></table>` : `<p class="small muted">No one else has signed up yet.</p>`}</div>`;
   $$("[data-mode]", el).forEach((b) => (b.onclick = async () => { await api("/api/admin/signup", { method: "POST", body: JSON.stringify({ mode: b.dataset.mode }) }); settingsTabs.accounts(el); }));
   if ($("#invCopy")) $("#invCopy").onclick = () => { navigator.clipboard.writeText(`${link}\nInvite code: ${a.code}`); toast("Copied", "ok"); };
   if ($("#invNew")) $("#invNew").onclick = async () => { await api("/api/admin/signup", { method: "POST", body: JSON.stringify({ mode: a.mode, new_code: true }) }); settingsTabs.accounts(el); };
+  $$("[data-reset]", el).forEach((b) => (b.onclick = async () => {
+    if (!confirm(`Make a link that sets a new password for ${b.dataset.email}? Send it only to that person: whoever opens it gets into the account.`)) return;
+    const r = await api(`/api/admin/users/${b.dataset.reset}/reset-link`, { method: "POST" }), url = location.origin + r.path;
+    const m = modal(`<h2>Reset link</h2><p class="small">Send this to <b>${esc(b.dataset.email)}</b>, at that address. It works once, for ${r.hours} hours. Job Radar doesn't send it for you.</p>
+      <input readonly value="${esc(url)}" aria-label="Reset link" style="width:100%"><div class="actionbar"><button class="primary" id="rlCopy">Copy link</button></div>`);
+    $("#rlCopy").onclick = () => navigator.clipboard.writeText(url).then(() => toast("Copied", "ok"));
+  }));
   $$("[data-uid]", el).forEach((b) => (b.onclick = async () => { await api(`/api/admin/users/${b.dataset.uid}/disable?disabled=${b.dataset.dis === "1"}`, { method: "POST" }); settingsTabs.accounts(el); }));
 };
 
@@ -1124,17 +1131,26 @@ settingsTabs.security = async (el) => {
       : `<form id="secPw"><label class="field"><span>Current password</span><input type="password" id="pwOld" autocomplete="current-password" required></label>
       <label class="field"><span>New password (at least 10 characters)</span><input type="password" id="pwNew" autocomplete="new-password" minlength="10" maxlength="200" required></label>
       <div class="actionbar"><button class="primary">Change password</button></div></form><p class="tiny muted">Your other devices are signed out when it changes.</p>`}</div>
-    ${owner ? "" : `<div class="card"><h2 style="color:var(--bad)">Delete my account</h2>
+    ${owner ? "" : `<div class="card"><h2>Recovery code</h2>
+      <p class="small">${state.me.recovery ? "You have a recovery code. It sets a new password if you forget yours. If you lost it, make a new one here, and the old one stops working." : "You don't have a recovery code yet. Make one now: without it, a forgotten password can lock you out."}</p>
+      <form id="secRc"><label class="field"><span>Current password</span><input type="password" id="rcPw" autocomplete="current-password" required></label>
+      <div class="actionbar"><button${state.me.recovery ? "" : ' class="primary"'}>Make a new code</button></div></form><div id="rcOut" role="status"></div></div>
+    <div class="card"><h2 style="color:var(--bad)">Delete my account</h2>
       <p class="small">Removes your account, jobs, applications, resumes, contacts and API keys from this site. It can't be undone. <a href="/privacy">What is stored</a></p>
       <form id="secDel"><label class="field"><span>Current password</span><input type="password" id="delPw" autocomplete="current-password" required></label>
       <div class="actionbar"><button class="danger">Delete my account</button></div></form></div>`}`;
   $("#secAll").onclick = async () => { await api("/api/account/sign-out-everywhere", { method: "POST" }); toast("Your other devices are signed out", "ok"); };
+  if ($("#secRc")) $("#secRc").onsubmit = async (e) => { e.preventDefault();
+    let r; try { r = await api("/api/account/recovery-code", { method: "POST", body: JSON.stringify({ password: $("#rcPw").value }) }); } catch (x) { return toast(x.message, "err"); }
+    e.target.reset(); state.me.recovery = true;
+    $("#rcOut").innerHTML = `<p class="small">Save this now. It's shown only once.</p><p><code style="font-size:16px;user-select:all">${esc(r.recovery_code)}</code> <button class="sm" id="rcCp">Copy</button></p>`;
+    $("#rcCp").onclick = () => navigator.clipboard.writeText(r.recovery_code).then(() => toast("Copied", "ok")); };
   if ($("#secDel")) $("#secDel").onsubmit = async (e) => { e.preventDefault();
     if (!confirm("Delete your account and everything in it? This can't be undone.")) return;
-    try { await api("/api/account/delete", { method: "POST", body: JSON.stringify({ password: $("#delPw").value }) }); } catch { return; }
+    try { await api("/api/account/delete", { method: "POST", body: JSON.stringify({ password: $("#delPw").value }) }); } catch (x) { return toast(x.message, "err"); }
     location.href = "/login"; };
   if ($("#secPw")) $("#secPw").onsubmit = async (e) => { e.preventDefault();
-    try { await api("/api/account/password", { method: "POST", body: JSON.stringify({ current: $("#pwOld").value, new: $("#pwNew").value }) }); } catch { return; }
+    try { await api("/api/account/password", { method: "POST", body: JSON.stringify({ current: $("#pwOld").value, new: $("#pwNew").value }) }); } catch (x) { return toast(x.message, "err"); }
     e.target.reset(); toast("Password changed", "ok"); };
 };
 

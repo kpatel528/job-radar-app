@@ -456,6 +456,9 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     disabled: Mapped[bool] = mapped_column(Boolean, default=False)
     sessions_from: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # unix time; sign-ins older than this have ended
+    recovery_hash: Mapped[str | None] = mapped_column(String, nullable=True)  # the code that sets a new password; works once
+    reset_hash: Mapped[str | None] = mapped_column(String, nullable=True)  # a link the owner made for them; works once
+    reset_until: Mapped[int | None] = mapped_column(Integer, nullable=True)  # unix time
 
 
 # ---------------- indexes for the lists people open most ----------------
