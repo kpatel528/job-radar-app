@@ -17,7 +17,6 @@ import math
 import re
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from urllib.parse import quote_plus, unquote, urljoin, urlsplit
@@ -25,7 +24,7 @@ from urllib.parse import quote_plus, unquote, urljoin, urlsplit
 import httpx
 from sqlalchemy import func, select
 
-from . import ai_models, budget, db, geo, secrets
+from . import ai_models, budget, db, geo, secrets, tenancy
 from . import bank as B
 from .config import TZ
 from .facts import _gaps_mentioned
@@ -279,7 +278,7 @@ def find_companies() -> dict:
     """Read every source, then add new companies and refresh the ranking of the ones not looked at yet."""
     sources = [(d["key"], lambda d=d: _directory(d)) for d in DIRECTORIES] + [("Hacker News: Who is hiring?", _hacker_news)]
     found, errors, counts = [], {}, {}
-    with ThreadPoolExecutor(4) as ex:
+    with tenancy.Pool(4) as ex:
         for (key, _), fut in [(x, ex.submit(x[1])) for x in sources]:
             try:
                 rows = fut.result()
@@ -633,7 +632,7 @@ def prepare(want: dict[str, int] | None = None, now: datetime | None = None) -> 
             size = max(16, n * 4)
             batch, rows = rows[:size], rows[size:]
             sites = [(i, nm, w) for i, nm, w, has in batch if w and has is None]
-            with ThreadPoolExecutor(8) as ex:
+            with tenancy.Pool(8) as ex:
                 seen = dict(zip([i for i, *_ in sites], ex.map(lambda x, m=mode: _safe_look(x[1], x[2], m), sites), strict=True))
             with db.session_scope() as s:
                 later = []

@@ -1,16 +1,14 @@
 """Run orchestration: fetch -> baseline/freshness -> dedup/merge -> score -> top picks -> notifications."""
 from __future__ import annotations
 
-import contextvars
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from rapidfuzz import fuzz
 from sqlalchemy import select
 
-from . import budget, llm, notify, prefs, scoring
+from . import budget, llm, notify, prefs, scoring, tenancy
 from .config import TZ, load_profile
 from .db import session_scope
 from .geo import blocked, us_only
@@ -222,8 +220,8 @@ def _run(kind, adapters, now, use_ai) -> dict:
         off = set(s.execute(select(Source.key).where(Source.enabled.is_(False))).scalars())
     stats = {"sources": {}, "new": 0, "seen": 0, "errors": 0}
     # Free sources need only the settings, so they are fetched side by side; storing what they found stays one at a time.
-    pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="source")
-    ready = {ad.key: pool.submit(contextvars.copy_context().run, ad.fetch, None, settings) for ad in adapters if ad.parallel and ad.key not in off}
+    pool = tenancy.Pool(max_workers=8, thread_name_prefix="source")
+    ready = {ad.key: pool.submit(ad.fetch, None, settings) for ad in adapters if ad.parallel and ad.key not in off}
     pool.shutdown(wait=False)
     for ad in adapters:
         with session_scope() as s:

@@ -8,8 +8,9 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 
 from sqlalchemy import event
 from sqlalchemy.orm import Session, with_loader_criteria
@@ -42,6 +43,12 @@ def acting_as(uid: int):
         yield
     finally:
         _uid.reset(tok)
+
+
+class Pool(ThreadPoolExecutor):
+    """Worker threads that act for the same account as the code that started them. A plain thread pool would act as the owner."""
+    def submit(self, fn, /, *args, **kwargs):
+        return super().submit(copy_context().run, fn, *args, **kwargs)
 
 
 def key(name: str, uid: int | None = None) -> str:

@@ -27,7 +27,7 @@ SECURE_COOKIE = "__Host-jr_session"  # over HTTPS: browsers then refuse a copy s
 OLD_COOKIE_ENDS = 1801440000  # 2027-02-01: sign-ins made before the rename have all expired by then
 SESSION_DAYS = 30
 OPEN_PATHS = ("/login", "/api/login", "/api/discord/interactions", "/api/cron/", "/static/", "/favicon",
-              "/metrics", "/healthz", "/readyz")  # /metrics checks its own bearer token in the cloud
+              "/metrics", "/healthz", "/readyz", "/privacy")  # /metrics checks its own bearer token in the cloud
 
 
 # ---------------- sessions and accounts ----------------
@@ -216,7 +216,7 @@ def signup(body: SignupIn, request: Request):
             raise HTTPException(429, "Too many sign-ups from this network. Try again in an hour.")
         if s.execute(select(User).where(User.email == email)).scalar_one_or_none():
             raise HTTPException(409, "An account with that email already exists. Sign in instead.")
-        u = User(email=email, pw_hash=_hash_pw(body.password))
+        u = User(email=email, pw_hash=_hash_pw(body.password), sessions_from=int(time.time()))  # an older sign-in can never fit a new account
         s.add(u)
         s.flush()
         uid = u.id
@@ -279,6 +279,27 @@ def sign_out_everywhere(request: Request):
         start = u.sessions_from
         s.add(AuditLog(kind="signed_out_everywhere", detail={}))
     return _set_cookie(JSONResponse({"ok": True}), request, tenancy.current(), start)
+
+
+class DeleteIn(BaseModel):
+    password: str = Field(max_length=200)
+
+
+@router.post("/api/account/delete")
+def delete_account(body: DeleteIn):
+    """The account, its data, files and API keys. Needs the password, so an unlocked computer isn't enough."""
+    uid = tenancy.current()
+    if uid == tenancy.OWNER:
+        raise HTTPException(400, "The owner account can't be deleted here.")
+    if not security.hit(f"password:{uid}", 10, 900):
+        raise HTTPException(429, "Too many attempts. Wait 15 minutes.")
+    with db.session_scope() as s:
+        u = s.get(User, uid)
+        if not _check_pw(body.password, u.pw_hash):
+            raise HTTPException(403, "That isn't your current password.")
+    from . import ops
+    ops.delete_account()
+    return logout()
 
 
 class SignupCfgIn(BaseModel):

@@ -8,12 +8,12 @@ place all agree; otherwise the owner opens the board's page themselves.
 from __future__ import annotations
 
 import re
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import httpx
 from rapidfuzz import fuzz
 
+from . import tenancy
 from .geo import is_canada
 from .normalize import norm_company, norm_title
 from .sources.employer_boards import _strip
@@ -134,7 +134,7 @@ def find(company: str, title: str, locations: list[str], client: httpx.Client | 
                 return fn(c, t)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 return []
-        with ThreadPoolExecutor(8) as ex:
+        with tenancy.Pool(8) as ex:
             rows = [r for rs in ex.map(one, [(f, t) for t in slugs(company) for f in FINDERS]) for r in rs]
         hit = match(company, title, locations, list({r["url"]: r for r in rows}.values()))
         if hit and not hit.get("jd"):

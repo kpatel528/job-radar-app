@@ -1123,8 +1123,16 @@ settingsTabs.security = async (el) => {
     <div class="card"><h2>Password</h2>${owner ? `<p class="small">Your password is <code>JR_PASSWORD</code> on the server. Change it there and redeploy, and every device is signed out.</p>`
       : `<form id="secPw"><label class="field"><span>Current password</span><input type="password" id="pwOld" autocomplete="current-password" required></label>
       <label class="field"><span>New password (at least 10 characters)</span><input type="password" id="pwNew" autocomplete="new-password" minlength="10" maxlength="200" required></label>
-      <div class="actionbar"><button class="primary">Change password</button></div></form><p class="tiny muted">Your other devices are signed out when it changes.</p>`}</div>`;
+      <div class="actionbar"><button class="primary">Change password</button></div></form><p class="tiny muted">Your other devices are signed out when it changes.</p>`}</div>
+    ${owner ? "" : `<div class="card"><h2 style="color:var(--bad)">Delete my account</h2>
+      <p class="small">Removes your account, jobs, applications, resumes, contacts and API keys from this site. It can't be undone. <a href="/privacy">What is stored</a></p>
+      <form id="secDel"><label class="field"><span>Current password</span><input type="password" id="delPw" autocomplete="current-password" required></label>
+      <div class="actionbar"><button class="danger">Delete my account</button></div></form></div>`}`;
   $("#secAll").onclick = async () => { await api("/api/account/sign-out-everywhere", { method: "POST" }); toast("Your other devices are signed out", "ok"); };
+  if ($("#secDel")) $("#secDel").onsubmit = async (e) => { e.preventDefault();
+    if (!confirm("Delete your account and everything in it? This can't be undone.")) return;
+    try { await api("/api/account/delete", { method: "POST", body: JSON.stringify({ password: $("#delPw").value }) }); } catch { return; }
+    location.href = "/login"; };
   if ($("#secPw")) $("#secPw").onsubmit = async (e) => { e.preventDefault();
     try { await api("/api/account/password", { method: "POST", body: JSON.stringify({ current: $("#pwOld").value, new: $("#pwNew").value }) }); } catch { return; }
     e.target.reset(); toast("Password changed", "ok"); };

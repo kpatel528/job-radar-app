@@ -1125,6 +1125,11 @@ def login_page():
     return _page("login.html")
 
 
+@app.get("/privacy")
+def privacy_page():
+    return _page("privacy.html")
+
+
 @app.get("/favicon.ico")
 def favicon():
     return FileResponse(WEB_DIR / "favicon.svg", media_type="image/svg+xml")

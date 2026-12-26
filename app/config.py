@@ -83,6 +83,9 @@ def load_profile(path: Path | None = None) -> dict:
                 return yaml.safe_load(raw.decode()) or {}
         except Exception:  # noqa: BLE001, S110 - fall back to the profile file on disk
             pass
+        from . import tenancy
+        if not tenancy.is_owner():  # the file on disk is the owner's own profile
+            return {}
     if not path.exists():
         return {}
     with open(path, encoding="utf-8") as f:

@@ -244,3 +244,76 @@ def test_job_counts_undo_and_company_search_stay_within_an_account(site):
     with db.session_scope() as s:
         theirs = s.execute(select(Job.id)).scalar()
     assert theirs != jid and c.post(f"/api/jobs/{theirs}/restore", headers=H).status_code == 404
+
+
+def test_no_address_shows_another_account_the_owners_keys_or_profile(site, monkeypatch, tmp_path):
+    """Every GET address, asked by someone else's account. New addresses are covered by themselves."""
+    import re
+    monkeypatch.setattr("app.runtime.db_storage", lambda: True)
+    monkeypatch.setenv("JR_MASTER_KEY", MASTER := Fernet.generate_key().decode())
+    (tmp_path / "PROFILE.yaml").write_text("name: MARKprofile\nskills: {strong: [MARKskill]}\n")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "MARKenv")
+    for k in secrets.CATALOG:
+        secrets.set(k, f"MARK{k}")
+    c, r = _signup(site, "a@example.com")
+    assert r.status_code == 200
+    asked = 0
+    for path, ops in site.openapi()["paths"].items():
+        if "get" not in ops or path.startswith("/api/cron"):
+            continue
+        r = c.get(re.sub(r"\{[^}]+\}", "1", path), follow_redirects=False)
+        asked += r.status_code != 401
+        assert "MARK" not in r.text and MASTER not in r.text and "owner-password-123" not in r.text, path
+    assert asked > 40  # it really was signed in
+
+
+def test_the_owner_never_gets_a_key_back_either(site):
+    secrets.set("anthropic_api_key", "MARKkey")
+    c = _client(site)
+    c.post("/api/login", json={"password": "owner-password-123"}, headers=H)
+    r = c.get("/api/secrets")
+    assert r.status_code == 200 and "MARK" not in r.text
+
+
+def test_worker_threads_act_for_the_account_that_started_them(site):
+    from pathlib import Path
+    secrets.set("anthropic_api_key", "sk-owner")
+    with tenancy.acting_as(42), tenancy.Pool(2) as pool:
+        assert list(pool.map(lambda _: (tenancy.current(), secrets.get("anthropic_api_key")), range(4))) == [(42, None)] * 4
+    plain = [p.name for p in Path(tenancy.__file__).parent.rglob("*.py") if "ThreadPoolExecutor" in p.read_text()]
+    assert plain == ["tenancy.py"]
+
+
+def test_deleting_an_account_removes_all_of_it_and_nobody_elses(site):
+    from app.models import Blob
+    a, _ = _signup(site, "a@example.com")
+    b, _ = _signup(site, "b@example.com")
+    for c in (a, b):
+        assert c.post("/api/secrets/anthropic_api_key", json={"value": "sk-x"}, headers=H).status_code == 200
+    with db.session_scope() as s:
+        ids = {u.email: u.id for u in s.execute(select(User)).scalars()}
+    for uid in ids.values():
+        with tenancy.acting_as(uid):
+            storage.put("PROFILE.yaml", b"x")
+    assert a.post("/api/account/delete", json={"password": "wrong"}, headers=H).status_code == 403
+    assert a.post("/api/account/delete", json={"password": "a-good-password"}, headers=H).status_code == 200
+    gone, kept = f"u{ids['a@example.com']}/", f"u{ids['b@example.com']}/"
+    with db.engine.connect() as c:
+        names = [*c.execute(select(SecretValue.name)).scalars(), *c.execute(select(Blob.key)).scalars()]
+        left = [t.name for t in db.Base.metadata.sorted_tables if "user_id" in t.c and c.execute(select(t).where(t.c.user_id == ids["a@example.com"])).first()]
+    assert not [n for n in names if n.startswith(gone)] and [n for n in names if n.startswith(kept)] and "PROFILE.yaml" in names
+    assert left == []
+    assert a.get("/api/me").status_code == 401 and b.get("/api/me").status_code == 200
+    assert a.post("/api/login", json={"email": "a@example.com", "password": "a-good-password"}, headers=H).status_code == 401
+    assert _signup(site, "a@example.com")[1].status_code == 200  # the address is free again
+
+
+def test_the_owner_account_cannot_be_deleted(site):
+    c = _client(site)
+    c.post("/api/login", json={"password": "owner-password-123"}, headers=H)
+    assert c.post("/api/account/delete", json={"password": "owner-password-123"}, headers=H).status_code == 400
+
+
+def test_privacy_page_is_open_to_everyone(site):
+    r = _client(site).get("/privacy", follow_redirects=False)
+    assert r.status_code == 200 and "not end-to-end encryption" in r.text

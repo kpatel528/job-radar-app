@@ -15,7 +15,6 @@ import json
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -23,7 +22,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 
-from .. import storage
+from .. import storage, tenancy
 from ..geo import PROVINCES, is_canada
 from .base import RawJob, SourceAdapter, SourceError, clean_html, employment_type
 
@@ -210,7 +209,7 @@ class Careers(SourceAdapter):
             sites = load()
             turn = (int(time.time() // 3600) * 61) % len(sites) if sites else 0  # whatever is left out is first in line another time
             p = _Pass(entry_only, max_age, known)
-            with ThreadPoolExecutor(AT_ONCE, thread_name_prefix="careers") as pool:
+            with tenancy.Pool(AT_ONCE, thread_name_prefix="careers") as pool:
                 list(pool.map(lambda x: p.site(*x), sites[turn:] + sites[:turn]))
             if sites and p.failed > max(20, p.read):
                 raise SourceError(f"most career sites didn't answer ({p.failed} failed, {p.read} answered)")

@@ -145,6 +145,20 @@ def _filevault() -> str:
         return "unknown"
 
 
+def delete_account() -> None:
+    """Removes the current user completely: their data, stored files, API keys and the account itself. Never the owner."""
+    uid = tenancy.current()
+    if uid == tenancy.OWNER:
+        raise ValueError("The owner account can't be deleted here.")
+    delete_everything("DELETE EVERYTHING")
+    from .models import Blob, SecretValue, User
+    mine = tenancy.key("")  # "u<id>/", which starts every file and key of this account
+    with db.engine.begin() as c:
+        for col in (Blob.__table__.c.key, SecretValue.__table__.c.name):
+            c.execute(col.table.delete().where(col.startswith(mine, autoescape=True)))
+        c.execute(User.__table__.delete().where(User.__table__.c.id == uid))
+
+
 def delete_everything(confirm: str) -> dict:
     """Wipes the current user's jobs, pipeline, documents and content bank. Keeps the account, PROFILE.yaml, API keys
     and exports. Other users' data is never touched."""

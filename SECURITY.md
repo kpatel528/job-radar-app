@@ -21,7 +21,8 @@ CI runs the tests on SQLite and Postgres, `ruff`, `bandit`, `pip-audit`, `gitlea
 
 ## Known limits
 
-- There is no two-factor sign-in and no password reset by email. The owner can disable an account.
+- There is no two-factor sign-in and no password reset by email. The owner can disable an account, and people can delete their own.
+- Data is not end-to-end encrypted: whoever runs the server can reach what is stored on it. The site says so at `/privacy`.
 - Behind your own proxy, make sure it overwrites `X-Forwarded-For`. The per-network limits trust it (Vercel overwrites it).
 - `style-src` allows inline styles.
 - On your own Mac, without `JR_PASSWORD`, the app has no sign-in and listens on 127.0.0.1 only.

@@ -11,14 +11,13 @@ import logging
 import math
 import re
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
 from math import comb
 from urllib.parse import quote, urlsplit
 
 from sqlalchemy import select
 
-from . import db, network
+from . import db, network, tenancy
 from .config import TZ
 from .mail import _utc
 from .models import Application, Company, Contact, Event, Job, Lead, Reminder, utcnow
@@ -140,7 +139,7 @@ def refresh(now: datetime | None = None) -> dict:
         own = [(f["id"], f["name"], True) for f in get_settings(s)["network"].get("feeds") or []]
     feeds = FEEDS + [f for f in own if f[0] not in {x[0] for x in FEEDS}]
     found, answered, errors = {}, set(), {}
-    with ThreadPoolExecutor(5) as ex:
+    with tenancy.Pool(5) as ex:
         jobs = [(name, trusted, ex.submit(_feed, fid)) for fid, name, trusted in feeds] + [("Toronto Public Library", True, ex.submit(_library))]
         for name, trusted, job in jobs:
             try:
