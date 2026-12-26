@@ -100,6 +100,8 @@ def generate(s, settings, now: datetime | None = None) -> int:
                 _add(s, f"assess:{t.id}:{due_at:%Y%m%d}:{d}", a.id, "assessment", max(due, now),
                      f"🧪 {t.kind} for **{a.job.title} — {a.job.company.name}** due {'today' if d == 0 else f'in {d} days'} ({due_at.astimezone(TZ):%b %d %H:%M})",
                      ping=(due_at - max(due, now)) < timedelta(hours=24))
+    from . import outbox
+    outbox.remind(s, now)
     s.flush()
     return len(s.execute(select(Reminder.id)).all()) - len(before)
 

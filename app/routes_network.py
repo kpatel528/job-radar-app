@@ -1,4 +1,4 @@
-"""The Network page: today's people, their drafts, and what you did with each. Nothing is sent from here."""
+"""The Network page: today's people, their drafts, and what you did with each. An email leaves only when you press Send."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from . import cron, db, network, secrets, tasks
+from . import cron, db, mail, network, outbox, secrets, tasks
 from .models import Contact, Lead, utcnow
 from .security import web_url
 from .settings_store import get_settings
@@ -16,14 +16,16 @@ from .settings_store import get_settings
 router = APIRouter()
 
 
-def _out(c: Contact, lead: Lead, others: list) -> dict:
-    w = network.who(c)
+def _out(c: Contact, lead: Lead, others: list, me: dict) -> dict:
+    w, m, due = network.who(c), network.draft(c, lead.name), outbox.follow_up_at(c)
     return {"id": c.id, "mode": c.mode, "kind": c.kind, "status": c.status, "name": w["name"], "role": c.role, "email": w["email"], "source_url": web_url(c.source_url),
             "company": lead.name, "town": lead.town, "size": lead.size, "about": lead.what, "website": web_url(lead.website), "from": lead.source, "reasons": lead.reasons or [],
             "refuses": lead.refuses, "profile": bool(w.get("linkedin")), "by_hand": bool(w.get("by_hand")),
             "linkedin": "https://www.linkedin.com/in/" + quote(w["linkedin"], safe="") if w.get("linkedin") else network.search_link(lead.name, w["name"], c.mode),
             "others": [{"name": x["name"], "role": r, "linkedin": network.search_link(lead.name, x["name"], c.mode)} for x, r in others if x["name"]],
-            "message": network.draft(c, lead.name),
+            "message": m, **(outbox.render(c, lead, me, m["subject"], m["email"]) if c.status == "new" else {}),
+            "follow_ups": c.follow_ups or 0, "due": due.isoformat() if due else None, "last_sent": outbox._last(c).isoformat() if outbox._last(c) else None,
+            "reply": f"https://mail.google.com/mail/#all/{w['reply']}" if w.get("reply") else None, "maybe_no": bool(w.get("maybe_no")),
             "picked_on": c.picked_on, "contacted_at": c.contacted_at.isoformat() if c.contacted_at else None, "channel": c.channel}
 
 
@@ -39,10 +41,13 @@ def network_page():
         for c in s.execute(select(Contact).where(Contact.lead_id.in_(ids), Contact.picked_on.is_(None))).scalars():
             rest.setdefault(c.lead_id, []).append((network.who(c), c.role))
         _, marks = cron._marks(s)
-        return {"people": [_out(c, leads[c.lead_id], rest.get(c.lead_id, [])) for c in rows if c.lead_id in leads],
+        me = network.sender(settings)
+        return {"people": [_out(c, leads[c.lead_id], rest.get(c.lead_id, []), me) for c in rows if c.lead_id in leads],
                 "companies": {m: n for m, n in s.execute(select(Lead.mode, func.count()).where(Lead.status == "new").group_by(Lead.mode)).all()},
                 "found_at": marks.get("network_found"), "left_today": max(0, network.MAX_PER_DAY - network.used_today(s, now)), "limit": network.MAX_PER_DAY,
-                "hunter": bool(secrets.get("hunter_api_key")), "address": settings["network"].get("address", ""), "sender": network.sender(settings)}
+                "hunter": bool(secrets.get("hunter_api_key")), "address": settings["network"].get("address", ""),
+                "gmail": outbox.me_address() if mail.configured() else "", "replies_at": marks.get("network_replies"), "replies_error": marks.get("network_error"),
+                "sends_left": max(0, network.MAX_PER_DAY - outbox.sent_today(s, now))}
 
 
 class Task(BaseModel):
@@ -90,11 +95,20 @@ def set_status(cid: int, body: Status):
         c = _get(s, cid)
         if c.status == "no" and body.status != "no":
             raise HTTPException(409, "This person asked not to be contacted, so they stay off your list.")
+        if body.status == "new" and c.channel == "gmail" and c.status != "bounced":
+            raise HTTPException(409, "This letter was sent from Job Radar, so it can't be marked as not sent.")
+        fresh = c.status in ("new", "skipped")
+        if c.status == "bounced" and body.status == "new":  # that address doesn't exist
+            c.who_enc = secrets.encrypt(json.dumps({**network.who(c), "email": "", "by_hand": False, "sent_ids": []}))
         c.status = body.status
-        if body.status == "sent":
-            c.contacted_at, c.channel = utcnow(), body.channel
+        if body.status != "sent" or fresh:
+            outbox.settle(s, cid)
+        if body.status == "sent" and fresh:
+            c.contacted_at, c.channel, c.last_sent_at, c.follow_ups = utcnow(), body.channel, None, 0
         elif body.status == "new":
-            c.contacted_at = c.channel = None
+            c.contacted_at = c.channel = c.last_sent_at = c.follow_ups = None
+        elif body.status == "replied" and not c.replied_at:
+            c.replied_at = utcnow()
         elif body.status == "no":
             s.get(Lead, c.lead_id).status = "no"
     return {"ok": True}
@@ -112,7 +126,80 @@ def save_draft(cid: int, body: Draft):
     with db.session_scope() as s:
         c = _get(s, cid)
         c.who_enc = secrets.encrypt(json.dumps({**network.who(c), "draft": body.model_dump()}))
+        return {"ok": True, **outbox.render(c, s.get(Lead, c.lead_id), network.sender(get_settings(s)), body.subject, body.email)}
+
+
+class Letter(BaseModel):
+    subject: str = Field(max_length=200)
+    email: str = Field(max_length=4000)
+
+
+@router.post("/api/network/{cid}/letter")
+def show_letter(cid: int, body: Letter):
+    """How these words look as a letter. Saves nothing."""
+    with db.session_scope() as s:
+        c = _get(s, cid)
+        return outbox.render(c, s.get(Lead, c.lead_id), network.sender(get_settings(s)), body.subject, body.email)
+
+
+@router.get("/api/network/{cid}/follow-up")
+def next_follow_up(cid: int):
+    with db.session_scope() as s:
+        c = _get(s, cid)
+        if not outbox.follow_up_at(c):
+            raise HTTPException(409, "No follow-up is waiting for this person.")
+        lead = s.get(Lead, c.lead_id)
+        f = outbox.follow_up(c, lead.name)
+        return {**f, **outbox.render(c, lead, network.sender(get_settings(s)), f["subject"], f["email"])}
+
+
+class FollowUp(BaseModel):
+    action: str = Field(pattern="^(sent|stop)$")
+
+
+@router.post("/api/network/{cid}/follow-up")
+def follow_up_done(cid: int, body: FollowUp):
+    """You sent the follow-up yourself, or you'd rather let it go."""
+    with db.session_scope() as s:
+        c = _get(s, cid)
+        if not outbox.follow_up_at(c):
+            raise HTTPException(409, "No follow-up is waiting for this person.")
+        if body.action == "sent":
+            c.last_sent_at, c.follow_ups = utcnow(), (c.follow_ups or 0) + 1
+        else:
+            c.follow_ups = outbox.MAX_FOLLOW_UPS
+        outbox.settle(s, cid)
     return {"ok": True}
+
+
+class Send(Letter):
+    what: str = Field(pattern="^(first|follow-up|test)$")
+
+
+@router.post("/api/network/{cid}/send")
+def send(cid: int, body: Send):
+    """One letter to one person from your own Gmail, because you pressed Send. A test goes only to you."""
+    with db.session_scope() as s:
+        _get(s, cid)
+        me = network.sender(get_settings(s))
+    try:
+        if body.what == "test":
+            with db.session_scope() as s:
+                outbox.send_test(s, cid, me, body.subject, body.email)
+            return {"ok": True, "sure": True}
+        return (outbox.send_first if body.what == "first" else outbox.send_follow_up)(cid, me, body.subject, body.email)
+    except (outbox.Refused, mail.MailError) as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.post("/api/network/replies")
+def look_for_replies():
+    r = outbox.replies_due(force=True)
+    if r is None:
+        raise HTTPException(400, "Connect Gmail first: Settings → API keys → Email.")
+    if r.get("error"):
+        raise HTTPException(502, r["error"])
+    return r
 
 
 class NewPerson(Task):

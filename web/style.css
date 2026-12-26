@@ -198,7 +198,7 @@ td input, td select { padding: 4px 8px; }
 .actionbar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .modal { position: fixed; inset: 0; display: grid; place-items: center; z-index: 70; background: rgba(10, 12, 18, .42); }
 .modal .box { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-2); width: min(460px, 92vw); padding: 20px; }
-.modal .box h2 { margin-top: 0; }
+.modal .box h2 { margin-top: 0; } .modal .box.wide { width: min(740px, 94vw); max-height: 92vh; overflow-y: auto; } .modal .box textarea { width: 100%; min-height: 220px; line-height: 1.55; } .modal .box textarea.short { min-height: 120px; }
 
 /* Jobs on a wide screen: the job sits beside the list instead of covering it */
 @media (min-width: 1180px) {

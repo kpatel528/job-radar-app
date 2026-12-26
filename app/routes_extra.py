@@ -377,11 +377,12 @@ def test_secret(name: str):
     if not v:
         raise HTTPException(400, "Not set")
     if name.startswith("gmail_"):
-        from . import mail
+        from . import mail, outbox
         try:
             mail.close(mail.connect())
-            return {"ok": True, "detail": "works: Gmail opened, read-only"}
-        except mail.MailError as e:
+            outbox.can_send()
+            return {"ok": True, "detail": "works: Gmail can be read, and letters can be sent when you press Send"}
+        except (mail.MailError, outbox.Refused) as e:
             return {"ok": False, "detail": str(e)}
     try:
         if name == "anthropic_api_key":

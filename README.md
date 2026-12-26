@@ -19,7 +19,7 @@ flowchart LR
   T[TheirStack API] --> P
   S[Shared sheets] --> P
   P[Dedupe, check fit, score] --> D[(SQLite or Postgres)]
-  G[Gmail, read-only] --> D
+  G[Gmail] --> D
   D --> W[Web app]
   D --> N[Discord alerts]
   D --> R[Resume Studio]
@@ -59,7 +59,7 @@ Discord bot token and public key, and Discord webhooks (a fallback without butto
 2. Paste your Gmail address and the 16 letters into the two boxes, then press **Test**.
 3. Open **Emails** and press **Read emails now**, or wait for the next morning.
 
-An app password can open the whole mailbox. Job Radar opens it read-only, so it can't change, delete or send anything, and stores only the sender, subject, date,
+An app password can open the whole mailbox. Job Radar opens the mailbox read-only, so reading can't change or delete anything, and sends only a networking letter when you press **Send**. It stores only the sender, subject, date,
 deadline and the one sentence that decided the category, never the full email or its links. Delete the app password at Google to cut the access.
 
 ## Discord bot: Settings → Discord bot
@@ -80,7 +80,9 @@ owner's Discord account can use the buttons, and every click is in the audit log
   job they are about. A confirmation marks the job Applied, an invitation moves it forward and adds its deadline, and a rejection waits for you to close it.
   Sorted by fixed rules, not AI. See [Gmail](#gmail-settings--api-keys--email).
 - **Network**: people worth writing to, each with a short draft. **Near me** aims at a coffee and a small piece of work, **Remote** at one question.
-  You copy the draft and send it yourself; nothing is sent from Job Radar, and LinkedIn is only a search link you open. At most 10 new people a day.
+  Send a letter from your own Gmail with one click, or copy it. Nothing leaves without that click, and LinkedIn is only a link you open. At most 10 new
+  people a day. Every hour Job Radar looks in Gmail for replies and letters that didn't arrive (it keeps that there is one, not what it says), and reminds you
+  to follow up after 5 days and once more 7 days later. A reply stops the reminders; a no is final.
   Company websites are read only where their robots.txt allows it, the page that shows an address is saved with it, sites that refuse unsolicited messages get
   no email draft, and names and addresses are encrypted and never go to the AI. With your own [Hunter](https://hunter.io)
   key, a LinkedIn link you paste is turned into a work email that is published on the web (never a guessed one). Without a key, look the person up by hand on

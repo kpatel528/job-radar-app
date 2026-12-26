@@ -72,8 +72,12 @@ const DO = {
   netAddress: () => netAddress(),
   netAdd: () => netAdd(),
   netMeteor: (d) => netMeteor(d.a),
+  netSend: (d) => netSend(N(d.a)),
+  netFollow: (d) => netFollow(N(d.a)),
+  netLetGo: (d) => netLetGo(N(d.a)),
+  netReplies: (d, el) => netReplies(el),
   netEmail: (d) => netEmail(N(d.a), d.b === "remove"),
-  netEdit: (d) => { const p = netPerson(d.a); p.edit = !p.edit; return netDraw(); },
+  netEdit: async (d) => { const p = netPerson(d.a); await p.saving; p.edit = !p.edit; return netDraw(); },
   runNow: () => runNow(),
   shortcuts: () => shortcuts(),
   openApp: (d) => openApp(N(d.a)),
@@ -346,6 +350,7 @@ function remindersBlock(list) {
   return `<div class="card" style="padding:0">${list.map((r) => `<div class="rem ${r.overdue ? "overdue" : ""}"><div class="ic">${icon("bell", 15)}</div><div class="grow">
     <div>${esc(r.message).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")}</div><div class="tiny muted">${r.overdue ? "Due" : "Due " + ago(r.due_at)} · ${fmtDate(r.due_at)}</div>
     <div class="acts">${r.application_id ? `<button class="sm" data-do="openApp" data-a="${r.application_id}">Open</button>` : ""}
+      ${r.kind === "network" ? `<a class="btn sm" href="#network">Open Network</a>` : ""}
       ${r.needs_confirm ? `<button class="sm danger" data-do="remConfirm" data-a="${r.id}">Close it…</button>` : ""}
       <button class="sm" data-do="remAct" data-a="${r.id}" data-b="snooze">Snooze 1 day</button><button class="sm" data-do="remAct" data-a="${r.id}" data-b="done">${icon("check", 13)} Done</button></div></div></div>`).join("")}</div>`;
 }
@@ -642,13 +647,13 @@ const NET_VIEWS = [["near", "Near me"], ["remote", "Remote"], ["contacted", "Con
 const NET_GOAL = {
   near: "Goal: meet in person. Ask for 15 minutes near their office and offer one small piece of work.",
   remote: "Goal: advice or a referral, not a meeting. Ask one question they can answer in two lines.",
-  contacted: "Follow up once after about five days, at most twice. After a no, that person never comes back to your list.",
+  contacted: "Follow up after about five days, at most twice. After a no, that person never comes back to your list.",
 };
 const netPerson = (id) => state.net.people.find((p) => p.id === N(id));
 const netIn = (v, p) => (v === "contacted" ? p.status !== "new" : p.status === "new" && p.mode === v);
-const daysSince = (iso) => Math.floor((Date.now() - new Date(iso)) / 864e5);
 async function pageNetwork() {
   state.net = await api("/api/network");
+  state.net.people.sort((a, b) => netDue(b) - netDue(a)); // the ones to follow up first
   state.netView ||= "near";
   netDraw();
 }
@@ -657,10 +662,10 @@ function netDraw() {
   const busy = BG.tasks.some((t) => t.kind === "network" && t.status === "running");
   const waiting = d.companies[v] || 0;
   const more = v === "contacted" ? "" : `<button data-do="netMore" data-a="${v}" ${busy || !d.left_today || !waiting ? "disabled" : ""}>Find ${Math.min(5, d.left_today) || 5} more</button>`;
-  $("#main").innerHTML = pageHead("Network", "New people every morning, each with a draft. You copy it and send it yourself.", any ? `<button class="ghost" data-do="netAddress">Email ending</button><button data-do="netAdd">Add from LinkedIn</button>${more}` : "") +
+  $("#main").innerHTML = pageHead("Network", "New people every morning, each with a draft. Nothing is sent until you press Send.", any ? `<button class="ghost" data-do="netAddress">Email ending</button><button data-do="netAdd">Add from LinkedIn</button>${more}` : "") +
     (any ? `<div class="tabs">${NET_VIEWS.map(([k, l]) => `<button data-do="netView" data-a="${k}" class="${v === k ? "on" : ""}">${l}<span class="count">${d.people.filter((p) => netIn(k, p)).length}</span></button>`).join("")}</div>
-      <p class="small muted netgoal">${NET_GOAL[v]}</p>${busy ? `<div class="banner">Reading company websites. This takes about a minute; you can leave this page.</div>` : ""}
-      ${list.length ? `<div class="jlist">${list.map(v === "contacted" ? netSentRow : netRow).join("")}</div>` : v === "contacted" ? empty("Nobody contacted yet", "Copy a draft, send it, then press I sent it.")
+      <p class="small muted netgoal">${NET_GOAL[v]}${v === "contacted" && d.gmail ? ` ${d.replies_at ? `Replies checked ${ago(d.replies_at)}.` : ""} <button class="sm ghost" data-do="netReplies">Check for replies</button>` : ""}</p>${v === "contacted" && d.replies_error ? `<div class="banner">${esc(d.replies_error)}</div>` : ""}${busy ? `<div class="banner">Reading company websites. This takes about a minute; you can leave this page.</div>` : ""}
+      ${list.length ? `<div class="jlist">${list.map(v === "contacted" ? netSentRow : netRow).join("")}</div>` : v === "contacted" ? empty("Nobody contacted yet", "Send a letter, or copy it and press I sent it.")
         : empty("Nobody new here", !d.left_today ? `You've had ${d.limit} new people today, the daily limit.` : waiting ? "Press Find more, or wait for tomorrow morning." : "No companies left to check. Press Refresh companies.")}
       <p class="small muted netfoot">${waiting ? `${waiting} more companies to check${v === "near" ? " in and around Toronto" : ""}. ` : ""}${d.found_at ? `List refreshed ${ago(d.found_at)}. ` : ""}<button class="sm ghost" data-do="netFind" ${busy ? "disabled" : ""}>Refresh companies</button><br>
       Company lists: open data from Mississauga, York Region and Brampton, Hacker News hiring posts, and employers in your Job Radar.</p>`
@@ -690,42 +695,89 @@ function netRow(p) {
       <div class="nbar"><div class="tabs">${canMail ? `<button data-do="netKind" data-a="${p.id}" data-b="email" class="${show === "email" ? "on" : ""}">Email</button>` : ""}<button data-do="netKind" data-a="${p.id}" data-b="note" class="${show === "note" ? "on" : ""}">LinkedIn note</button></div>
         <span class="small muted">${show === "email" ? "" : `${words.length} of 300 characters`}</span></div>
       ${m.plain ? `<p class="small muted">Basic draft. Add your own line before you send it.</p>` : ""}
-      ${show === "email" && !p.edit ? netLetter(p) : show === "email" ? `<input data-f="subject" data-id="${p.id}" aria-label="Subject" value="${esc(m.subject)}"><textarea data-f="email" data-id="${p.id}" aria-label="Email to ${esc(p.name || p.company)}">${esc(m.email)}</textarea>`
+      ${show === "email" && !p.edit ? p.letter : show === "email" ? `<input data-f="subject" data-id="${p.id}" aria-label="Subject" value="${esc(m.subject)}"><textarea data-f="email" data-id="${p.id}" aria-label="Email to ${esc(p.name || p.company)}">${esc(m.email)}</textarea>`
         : `<textarea class="short" data-f="note" data-id="${p.id}" maxlength="600" aria-label="LinkedIn note to ${esc(p.name || p.company)}">${esc(m.note)}</textarea>`}
-      <div class="actionbar">${show === "email" ? `<button class="primary" data-do="netCopy" data-a="${p.id}" data-b="email">Copy email</button><button data-do="netCopy" data-a="${p.id}" data-b="subject">Copy subject</button><button data-do="netEdit" data-a="${p.id}">${p.edit ? "Show letter" : "Edit wording"}</button>`
+      <div class="actionbar">${show === "email" ? `${state.net.gmail ? `<button class="primary" data-do="netSend" data-a="${p.id}">Send from Gmail…</button>` : `<button class="primary" data-do="go" data-a="#settings" data-b="keys">Connect Gmail to send</button>`}<button data-do="netCopy" data-a="${p.id}" data-b="email">Copy email</button><button data-do="netCopy" data-a="${p.id}" data-b="subject">Copy subject</button><button data-do="netEdit" data-a="${p.id}">${p.edit ? "Show letter" : "Edit wording"}</button>`
         : `<button class="primary" data-do="netCopy" data-a="${p.id}" data-b="note">Copy note</button><a class="btn" href="${esc(p.linkedin)}" target="_blank" rel="noopener">${p.profile ? "Open LinkedIn profile" : "Find on LinkedIn"} ${icon("ext", 13)}</a>`}
         <button data-do="netStatus" data-a="${p.id}" data-b="sent">${icon("check", 13)} I sent it</button><button class="ghost" data-do="netStatus" data-a="${p.id}" data-b="skipped">Skip</button></div>
     </div></article>`;
 }
+const netDue = (p) => p.status === "sent" && p.due && new Date(p.due) <= Date.now();
 function netSentRow(p) {
-  const n = p.contacted_at ? daysSince(p.contacted_at) : 0;
-  const [label, cls] = { sent: ["Waiting for a reply", ""], replied: ["Replied", "b-ok"], no: ["Don't contact", "b-no"] }[p.status];
-  const tip = p.status === "replied" ? [p.message.next, p.mode === "near" ? "Before any paid work, check that your study or work permit allows it." : ""].filter(Boolean).join(" ")
-    : p.status === "sent" && n >= 5 ? `No reply for ${n} days. One short follow-up is fine.` : "";
-  return `<div class="mrow"><div><div class="m2"><span class="badge ${cls}">${label}</span><span class="small muted">${p.channel === "linkedin" ? "LinkedIn" : "Email"}${p.contacted_at ? `, ${ago(p.contacted_at)}` : ""}</span></div>${netWho(p)}
+  const [label, cls] = netDue(p) ? ["Follow-up due", "b-unclear"] : { sent: ["Waiting for a reply", ""], replied: ["Replied", "b-ok"], no: ["Don't contact", "b-no"], bounced: ["Didn't arrive", "b-no"] }[p.status];
+  const tip = p.status === "replied" ? [p.maybe_no ? "This may be a no. Read it, then press They said no if it is." : p.message.next, p.mode === "near" && !p.maybe_no ? "Before any paid work, check that your study or work permit allows it." : ""].filter(Boolean).join(" ")
+    : p.status === "bounced" ? "That address doesn't exist. Look for another one, or send the LinkedIn note."
+    : p.status !== "sent" ? "" : netDue(p) ? (p.follow_ups ? "Still no reply. One last short note is fine, then leave it." : `No reply since ${netDay(p.last_sent)}. One short follow-up is fine.`)
+    : p.due ? `${p.follow_ups ? "Last follow-up" : "Follow-up"} due ${netDay(p.due)} if they don't reply.` : "No more follow-ups. If they answer, it shows here.";
+  const b = (what, text, cls = "") => `<button class="sm ${cls}" data-do="netStatus" data-a="${p.id}" data-b="${what}">${text}</button>`;
+  return `<div class="mrow"><div><div class="m2"><span class="badge ${cls}">${label}</span><span class="small muted">${p.channel === "linkedin" ? "LinkedIn" : p.channel === "gmail" ? "Sent from Gmail" : "Email"}${p.contacted_at ? `, ${ago(p.contacted_at)}` : ""}${p.follow_ups && p.last_sent !== p.contacted_at ? `, followed up ${ago(p.last_sent)}` : ""}</span></div>${netWho(p)}
     ${tip ? `<p class="small why">${esc(tip)}</p>` : ""}
-    <div class="acts">${p.status === "sent" ? `<button class="sm" data-do="netStatus" data-a="${p.id}" data-b="replied">They replied</button>` : ""}
-      ${p.status !== "no" ? `<button class="sm" data-do="netStatus" data-a="${p.id}" data-b="no">They said no</button><button class="sm ghost" data-do="netStatus" data-a="${p.id}" data-b="new">Not sent yet</button>` : ""}</div></div></div>`;
+    <div class="acts">${netDue(p) ? `<button class="sm primary" data-do="netFollow" data-a="${p.id}">Write follow-up</button><button class="sm" data-do="netLetGo" data-a="${p.id}">Let it go</button>` : ""}
+      ${p.reply ? `<a class="btn sm" href="${esc(p.reply)}" target="_blank" rel="noopener">Open reply ${icon("ext", 13)}</a>` : ""}
+      ${p.status === "sent" ? b("replied", "They replied") : ""}${p.status === "bounced" ? b("new", "Try another way") : ""}
+      ${["sent", "replied"].includes(p.status) ? b("no", "They said no") + (p.channel === "gmail" ? "" : b("new", "Not sent yet", "ghost")) : ""}</div></div></div>`;
 }
-// The email as a letter on a sheet. Every style is written on the element itself, because mail programs drop style sheets.
-const netLink = (x) => (/@/.test(x) ? `mailto:${x}` : /^https?:/.test(x) ? x : `https://${x}`);
-const netShort = (x) => x.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
-const netToday = () => new Date().toLocaleDateString("en-CA", { year: "numeric", month: "long", day: "numeric" });
-function netLetter(p) {
-  const s = state.net.sender, serif = "font-family:Georgia,'Times New Roman',serif", sans = "font-family:Helvetica,Arial,sans-serif", navy = "#1b365d";
-  const links = s.links.map((x) => `<a href="${esc(netLink(x))}" style="color:${navy};text-decoration:none">${esc(netShort(x))}</a>`).join("<br>");
-  const paras = p.message.email.trim().split(/\n\s*\n/).map((t) => `<p style="margin:0 0 16px;${serif};font-size:16px;line-height:26px;color:#222222">${esc(t.trim()).replace(/\n/g, "<br>")}</p>`).join("");
-  const to = [p.name && `<b>${esc(p.name)}</b>`, p.name && p.role ? esc(p.role) : "", esc(p.company)].filter(Boolean).join("<br>");
-  return `<table class="nletter" role="presentation" width="640" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="width:100%;max-width:640px;background:#ffffff;border:1px solid #d9dde3;border-collapse:separate;border-radius:0;box-shadow:none">
-    <tr><td style="padding:36px 40px 0;border:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border:0;border-radius:0;box-shadow:none;background:#ffffff"><tr>
-      <td valign="top" style="padding:0 16px 18px 0;border:0;border-bottom:2px solid ${navy};vertical-align:top"><div style="${serif};font-size:25px;line-height:30px;color:${navy}">${esc(s.name || "Your name")}</div>${s.line ? `<div style="${sans};font-size:12px;line-height:18px;color:#5a6472;padding-top:4px">${esc(s.line)}</div>` : ""}</td>
-      <td valign="top" align="right" style="padding:4px 0 18px;border:0;border-bottom:2px solid ${navy};vertical-align:top;text-align:right;${sans};font-size:12px;line-height:19px;color:${navy}">${links}</td></tr></table></td></tr>
-    <tr><td style="padding:24px 40px 0;border:0;${sans};font-size:13px;line-height:20px;color:#444c58">${esc(netToday())}<br><br>${to}</td></tr>
-    <tr><td style="padding:24px 40px 0;border:0;${sans};font-size:14px;line-height:20px;color:${navy}"><b>Re: ${esc(p.message.subject)}</b></td></tr>
-    <tr><td style="padding:18px 40px 0;border:0">${paras}<p style="margin:0;${serif};font-size:16px;line-height:26px;color:#222222">Kind regards,<br><br>${esc(s.name)}</p></td></tr>
-    <tr><td style="padding:28px 40px 30px;border:0;${sans};font-size:11px;line-height:17px;color:#6a7280">${s.place ? `${esc(s.place)}<br>` : ""}${esc(s.optout)}</td></tr></table>`;
+const netDay = (iso) => new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric" });
+// Send from Gmail: the page shows who it goes to and how it looks, and only the button in this box sends it.
+function netSend(id) {
+  const p = netPerson(id), d = state.net;
+  const m = modal(`<h2>Send this letter?</h2><p class="small">To <b>${esc(p.name ? `${p.name}, ` : "")}${esc(p.email)}</b><br>From ${esc(d.gmail)}<br>Subject: ${esc(p.message.subject)}</p>
+    ${p.by_hand ? `<p class="small why">You added this address yourself. If it was worked out rather than published, a LinkedIn note is safer under Canada's anti-spam law.</p>` : ""}
+    ${d.address ? "" : `<p class="small why">Your letters have no mailing address yet. Canada's anti-spam law asks for one in business email. <button class="sm ghost" id="nsAddr">Add it</button></p>`}
+    <p class="small muted">Sent from your Gmail, so it's in your Sent folder. ${d.sends_left} of ${d.limit} new people left today.</p>
+    <div class="actionbar" style="justify-content:flex-end"><button id="nsNo">Cancel</button><button id="nsTest">Send me a test</button><button class="primary" id="nsYes" ${d.sends_left ? "" : "disabled"}>Send</button></div>`);
+  $("#nsNo", m).onclick = () => m.remove();
+  if ($("#nsAddr", m)) $("#nsAddr", m).onclick = () => { m.remove(); netAddress(); };
+  const go = async (what, b, label) => {
+    $$("button", m).forEach((x) => (x.disabled = true)); b.textContent = "Sending…";
+    try {
+      await p.saving;
+      const r = await post(`/api/network/${id}/send`, { what, subject: p.message.subject, email: p.message.email });
+      if (what === "test") toast(`Test sent to ${d.gmail}`, "ok");
+      else { m.remove(); netSentToast(r); return pageNetwork(); }
+    } catch (e) { toast(e.message, "err"); }
+    $$("button", m).forEach((x) => (x.disabled = false)); b.textContent = label;
+  };
+  $("#nsYes", m).onclick = (e) => go("first", e.target, "Send");
+  $("#nsTest", m).onclick = (e) => go("test", e.target, "Send me a test");
 }
-const netPlain = (p) => { const s = state.net.sender; return [p.message.email.trim(), "", "Kind regards,", s.name, "", ...s.links, s.place, "", s.optout].join("\n"); };
+const netSentToast = (r) => (r.sure ? toast("Sent. Job Radar will watch for a reply", "ok") : toast("Gmail didn't confirm. Look in your Sent folder before you send it again", "err"));
+async function netFollow(id) {
+  const p = netPerson(id), byMail = p.channel !== "linkedin" && p.email, canSend = byMail && state.net.gmail;
+  let f;
+  try { f = await api(`/api/network/${id}/follow-up`); } catch (e) { return toast(e.message, "err"); }
+  const m = modal(`<h2>${p.follow_ups ? "Last follow-up" : "Follow up"} with ${esc(p.name || p.company)}</h2>
+    <p class="small muted">${canSend ? `To ${esc(p.email)}, from your Gmail, in the same conversation. Job Radar looks for a reply first and won't send if there is one.` : "Copy it, send it yourself, then press I sent it."}</p>
+    <div id="nfBox">${byMail ? f.letter : ""}</div>
+    <textarea id="nfText" class="${byMail ? "" : "short"}" aria-label="Follow-up" ${byMail ? "hidden" : ""}>${esc(byMail ? f.email : f.note)}</textarea>
+    <div class="actionbar" style="justify-content:flex-end"><button id="nfNo">Cancel</button>${byMail ? `<button id="nfEdit">Edit wording</button>` : ""}
+      ${canSend ? `<button class="primary" id="nfSend">Send</button>` : `<button id="nfCopy">Copy</button><button class="primary" id="nfDone">I sent it</button>`}</div>`);
+  m.firstElementChild.classList.add("wide");
+  const text = $("#nfText", m), shown = async () => {
+    if (text.value !== f.email) Object.assign(f, await post(`/api/network/${id}/letter`, { subject: f.subject, email: text.value }), { email: text.value });
+  };
+  const run = (sel, fn) => { const b = $(sel, m); if (b) b.onclick = async () => { b.disabled = true; try { await fn(b); } catch (e) { toast(e.message, "err"); } b.disabled = false; }; };
+  $("#nfNo", m).onclick = () => m.remove();
+  run("#nfEdit", async (b) => {
+    if (!text.hidden) { await shown(); $("#nfBox", m).innerHTML = f.letter; }
+    text.hidden = !text.hidden; $("#nfBox", m).hidden = !text.hidden; b.textContent = text.hidden ? "Edit wording" : "Show letter";
+  });
+  run("#nfSend", async () => { const r = await post(`/api/network/${id}/send`, { what: "follow-up", subject: f.subject, email: text.value }).catch((e) => { pageNetwork(); throw e; }); m.remove(); netSentToast(r); pageNetwork(); });
+  run("#nfCopy", async () => {
+    if (byMail) { await shown(); await netClip(Promise.resolve(f)); } else await navigator.clipboard.writeText(text.value);
+    toast("Copied", "ok");
+  });
+  run("#nfDone", async () => { await post(`/api/network/${id}/follow-up`, { action: "sent" }); m.remove(); toast("Follow-up noted", "ok"); pageNetwork(); });
+}
+async function netLetGo(id) { await post(`/api/network/${id}/follow-up`, { action: "stop" }); toast("No more follow-ups for this person", "ok"); return pageNetwork(); }
+async function netReplies(el) {
+  el.disabled = true; el.textContent = "Looking…";
+  try { const r = await post("/api/network/replies", {}); toast(r.replied ? `${r.replied} new repl${r.replied > 1 ? "ies" : "y"}` : r.bounced ? `${r.bounced} letter${r.bounced > 1 ? "s" : ""} didn't arrive` : "No new replies", r.replied ? "ok" : ""); }
+  catch (e) { toast(e.message, "err"); }
+  return pageNetwork();
+}
+// The letter keeps its look when it's pasted into Gmail or Outlook; plain-text boxes get the words.
+const netClip = (letter) => navigator.clipboard.write([new ClipboardItem({ "text/html": letter.then((l) => new Blob([l.letter], { type: "text/html" })), "text/plain": letter.then((l) => new Blob([l.plain], { type: "text/plain" })) })]);
 function netAdd() {
   const m = modal(`<h2>Get someone's email from LinkedIn</h2><p class="small">Copy the link of their profile page, look up their email on Mailmeteor (free), and paste it below. Job Radar then writes them a letter.</p>
     <label class="field"><span>LinkedIn link</span><input id="laUrl" placeholder="linkedin.com/in/their-name"></label>
@@ -760,17 +812,13 @@ async function netSave(el) {
   const p = netPerson(el.dataset.id);
   p.message[el.dataset.f] = el.value;
   const { subject, email, note } = p.message;
-  await api(`/api/network/${p.id}/draft`, { method: "PUT", body: JSON.stringify({ subject, email, note }) }).catch((e) => toast(e.message, "err"));
+  p.saving = api(`/api/network/${p.id}/draft`, { method: "PUT", body: JSON.stringify({ subject, email, note }) }).then((r) => Object.assign(p, { letter: r.letter, plain: r.plain }), (e) => toast(e.message, "err"));
+  return p.saving;
 }
 async function netCopy(id, what) {
   const p = netPerson(id), text = what === "address" ? p.email : $(`#main [data-f="${what}"][data-id="${id}"]`)?.value ?? p.message[what];
   try {
-    if (what !== "email") await navigator.clipboard.writeText(text);
-    else { // the letter keeps its look when it's pasted into Gmail or Outlook; plain-text boxes get the words
-      p.message.email = text;
-      const blob = (type, s) => new Blob([s], { type });
-      await navigator.clipboard.write([new ClipboardItem({ "text/html": blob("text/html", netLetter(p)), "text/plain": blob("text/plain", netPlain(p)) })]);
-    }
+    await (what === "email" ? netClip(Promise.resolve(p.saving).then(() => p)) : navigator.clipboard.writeText(text));
   } catch { return toast("Couldn't copy. Select the text and copy it yourself.", "err"); }
   toast({ address: "Address copied", subject: "Subject copied", email: "Letter copied. Paste it into a new email", note: "Note copied" }[what], "ok");
 }

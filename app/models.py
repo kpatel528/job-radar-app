@@ -306,10 +306,13 @@ class Contact(Base):
     who_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_url: Mapped[str | None] = mapped_column(String, nullable=True)  # the page that names them
     found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    status: Mapped[str] = mapped_column(String, default="new")  # new|sent|replied|no|skipped
+    status: Mapped[str] = mapped_column(String, default="new")  # new|sent|replied|no|skipped|bounced
     picked_on: Mapped[str | None] = mapped_column(String, nullable=True)  # YYYY-MM-DD, the day it was shown
     contacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    channel: Mapped[str | None] = mapped_column(String, nullable=True)  # email|linkedin
+    channel: Mapped[str | None] = mapped_column(String, nullable=True)  # gmail (sent from here)|email|linkedin
+    follow_ups: Mapped[int | None] = mapped_column(Integer, nullable=True)  # sent so far, two at most
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # the latest follow-up
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     message: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 

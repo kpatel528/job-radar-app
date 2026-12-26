@@ -161,6 +161,13 @@ def _tick_one(now: datetime | None = None, run_searches: bool = True) -> dict:
             people = {"error": type(e).__name__}
         if people:
             out["network"] = people
+        from . import outbox
+        try:
+            replies = outbox.replies_due(now)
+        except Exception as e:  # noqa: BLE001
+            replies = {"error": type(e).__name__}
+        if replies:
+            out["replies"] = {k: v for k, v in replies.items() if k != "login"}
     with db.session_scope() as s:
         settings = get_settings(s)
         row, marks = _marks(s)

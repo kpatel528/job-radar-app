@@ -949,6 +949,7 @@ def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "
             raise ValueError("This person is already under Contacted.")
         c = old or _contact(lead, {**p, "kind": "person"}, mode)
         c.who_enc = secrets.encrypt(json.dumps({"name": p["name"], "email": p["email"], "linkedin": handle, "by_hand": bool(email)}))
+        c.contacted_at = c.last_sent_at = c.channel = c.follow_ups = None
         c.mode, c.status, c.kind, c.role = mode, "new", "person", (p["role"] or c.role or "")[:120]
         c.source_url, c.picked_on = p["source_url"] or c.source_url, (now or utcnow()).astimezone(TZ).date().isoformat()
         s.add(c)

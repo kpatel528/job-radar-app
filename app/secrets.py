@@ -39,8 +39,8 @@ CATALOG: dict[str, dict] = {
                      "link": "https://github.com/settings/personal-access-tokens/new", "placeholder": "github_pat_…"},
     "gmail_address": {"label": "Gmail address", "group": "Email", "help": "The mailbox your application emails arrive in.", "link": "", "placeholder": "you@gmail.com"},
     "gmail_app_password": {"label": "Gmail app password", "group": "Email",
-                           "help": "Lets Job Radar read job emails every morning. Google gives you 16 letters to paste here (it needs 2-Step Verification). "
-                                   "An app password can open the whole mailbox; Job Radar opens it read-only. Delete it at Google at any time to cut the access.",
+                           "help": "Lets Job Radar read job emails every morning, and send a networking letter when you press Send. Google gives you 16 letters to paste here (it needs 2-Step Verification). "
+                                   "An app password can open the whole mailbox; Job Radar reads it without changing anything and never sends by itself. Delete it at Google at any time to cut the access.",
                            "link": "https://myaccount.google.com/apppasswords", "placeholder": "16 letters"},
     "hunter_api_key": {"label": "Hunter key", "group": "Networking",
                        "help": "Finds a work email from a LinkedIn link you paste, or by name and company. The free plan has 50 lookups a month; "
