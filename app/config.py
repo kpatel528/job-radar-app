@@ -85,7 +85,9 @@ def load_profile(path: Path | None = None) -> dict:
             pass
         from . import tenancy
         if not tenancy.is_owner():  # the file on disk is the owner's own profile
-            return {}
+            from . import storage
+            bank = yaml.safe_load((storage.get("bank.yaml") or b"").decode()) or {}
+            return {"skills": bank.get("skills") or {}}  # the skills typed under Your details, so jobs are matched to them
     if not path.exists():
         return {}
     with open(path, encoding="utf-8") as f:

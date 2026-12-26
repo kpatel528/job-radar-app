@@ -95,7 +95,7 @@ def gaps(s, limit: int = 25) -> dict:
 
 # ---------------- shared AI call ----------------
 def _ai(s, settings: dict, model_id: str, task: str, system: str, library: str, user: str, schema: dict, out_est: int = 3000):
-    model_id = model_id or settings.get("tailor_model") or ai_models.DEFAULT
+    model_id = model_id or ai_models.usable(settings)
     if model_id not in ai_models.BY_ID:
         raise ValueError("Unknown model")
     provider, model = ai_models.split(model_id)

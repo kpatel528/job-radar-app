@@ -693,7 +693,7 @@ def tailor(s, settings: dict, jd: str, company: str = "", title: str = "", url: 
     library, facts, allowed = _fact_library(bk)
     if not facts:
         raise ValueError("Your facts are empty. Open Resume Studio → Your facts first.")
-    model = model or settings.get("tailor_model") or ai_models.DEFAULT
+    model = model or ai_models.usable(settings)
     plan, run = _call_model(s, settings, model, library, jd, company, title)
 
     def ask(problems, draft):

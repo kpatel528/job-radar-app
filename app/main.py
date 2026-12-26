@@ -1103,7 +1103,7 @@ def _page(name: str) -> Response:
     """A page whose script and style links carry a hash of each file, so a changed file is always fetched again."""
     def link(m):
         return f"/static/{m[1]}?v={hashlib.sha256((WEB_DIR / m[1]).read_bytes()).hexdigest()[:10]}"
-    html = re.sub(r"/static/([\w.-]+)\?v=\w+", link, (WEB_DIR / name).read_text(encoding="utf-8"))
+    html = re.sub(r"/static/((?:guide/)?[\w.-]+)\?v=\w+", link, (WEB_DIR / name).read_text(encoding="utf-8"))
     return Response(html, media_type="text/html", headers={"Cache-Control": "no-store"})
 
 
@@ -1123,6 +1123,11 @@ def login_page():
     if not runtime.login_required():
         return RedirectResponse("/", status_code=303)
     return _page("login.html")
+
+
+@app.get("/guide")
+def guide_page():
+    return _page("guide.html")
 
 
 @app.get("/privacy")

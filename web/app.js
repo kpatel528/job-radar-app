@@ -38,6 +38,7 @@ const ICONS = {
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 0 1 5 .9c0 1.8-2.5 2.2-2.5 3.9M12 17h.01"/>',
   sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
@@ -85,6 +86,8 @@ const DO = {
   netEmail: (d) => netEmail(N(d.a), d.b === "remove"),
   netEdit: async (d) => { const p = netPerson(d.a); await p.saving; p.edit = !p.edit; return netDraw(); },
   runNow: () => runNow(),
+  tour: () => tour(),
+  facts: () => { studio.tab = "facts"; studio.cur = null; location.hash = "#studio"; },
   shortcuts: () => shortcuts(),
   openApp: (d) => openApp(N(d.a)),
   openJob: (d) => openJob(N(d.a)),
@@ -128,7 +131,7 @@ function toast(msg, kind = "", action = null) {
   const go = () => { clearTimeout(timer); timer = setTimeout(() => t.remove(), kind === "err" || action ? 7000 : 4000); };
   if (action) {
     const b = document.createElement("button");
-    b.textContent = action.label; b.onclick = () => { t.remove(); action.run(); };
+    b.textContent = action.label || "Undo"; b.onclick = () => { t.remove(); (action.run || action)(); };
     t.append(b);
   }
   t.onmouseenter = t.onfocusin = () => clearTimeout(timer); t.onmouseleave = t.onfocusout = go;
@@ -220,7 +223,9 @@ function pickOutcome(outcomes) {
 const skeleton = () => `<div class="skel" style="height:28px;width:220px;margin-bottom:18px"></div><div class="grid">${'<div class="skel" style="height:86px"></div>'.repeat(4)}</div>
   <div class="skel" style="height:300px;margin-top:18px"></div>`;
 const empty = (title, text, actions = "") => `<div class="empty"><b>${title}</b>${text}${actions ? `<div class="actionbar">${actions}</div>` : ""}</div>`;
-const pageHead = (title, sub = "", right = "") => `<div class="page-head"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ""}</div><div class="actionbar" style="margin:0">${right}</div></div>`;
+const HELP = { today: "today", jobs: "jobs", add: "add", pipeline: "pipeline", emails: "emails", network: "network", studio: "resumes", bank: "facts", documents: "documents", prep: "prep", insights: "insights", runs: "search", settings: "setup" };
+const helpLink = () => (HELP[state.lastPage] ? ` <a class="qlink" href="/guide#${HELP[state.lastPage]}" target="_blank" title="How this page works" aria-label="How this page works, opens the guide">?</a>` : "");
+const pageHead = (title, sub = "", right = "") => `<div class="page-head"><div><h1>${title}${helpLink()}</h1>${sub ? `<p>${sub}</p>` : ""}</div><div class="actionbar" style="margin:0">${right}</div></div>`;
 
 // ---------------- job rendering ----------------
 function scoreRing(v, sm = false) {
@@ -367,8 +372,14 @@ async function remConfirm(id) {
   $("#rcNo", m).onclick = () => m.remove();
   $("#rcYes", m).onclick = async () => { m.remove(); remAct(id, "confirm"); };
 }
-function setupSteps(st, keys, bank) {
-  const steps = [
+function setupSteps(st, keys, bank, prefs) {
+  const steps = state.me && !state.me.owner ? [
+    { done: !!prefs?.filters, txt: "Say what jobs you want", go: "#settings", tab: "setup" },
+    { done: keys.anthropic_api_key, txt: "Add your Anthropic API key, which turns on the AI", go: "#settings", tab: "setup" },
+    { done: !!bank?.bank?.contact?.name, txt: "Fill in your details: name, school and skills", go: "#studio", tab: "" },
+    { done: (bank?.approved_variants || 0) > 0, txt: "Add what you've done, so resumes have something to say", go: "#studio" },
+    { done: !!st.last_run, txt: "Run your first search", run: true },
+  ] : [
     { done: keys.anthropic_api_key, txt: "Add your Anthropic API key (AI explanations, tailoring, prep)", go: "#settings", tab: "keys" },
     { done: st.discord_ready, txt: "Connect the Discord bot (alerts with Save / Dismiss buttons)", go: "#settings", tab: "discord" },
     { done: (bank?.approved_variants || 0) > 0, txt: "Check Your facts in Resume Studio (the AI only uses ticked facts)", go: "#studio" },
@@ -376,11 +387,13 @@ function setupSteps(st, keys, bank) {
   if (steps.every((s) => s.done)) return "";
   return `<div class="card"><div class="section-title" style="margin-top:0"><h2>Finish setting up</h2><span class="tiny muted">${steps.filter((s) => s.done).length}/${steps.length} done</span></div>
     <div class="steps">${steps.map((s) => `<div class="step ${s.done ? "done" : ""}"><span class="ic">${s.done ? "✓" : ""}</span><span class="txt grow">${s.txt}</span>
-      ${s.done ? "" : `<button class="sm" data-do="go" data-a="${s.go}" data-b="${s.tab || ""}">Open</button>`}</div>`).join("")}</div></div>`;
+      ${s.done ? "" : s.run ? `<button class="sm" data-do="runNow">Run it</button>` : s.go === "#studio" ? `<button class="sm" data-do="facts">Open</button>` : `<button class="sm" data-do="go" data-a="${s.go}" data-b="${s.tab || ""}">Open</button>`}</div>`).join("")}</div>
+    <p class="small muted" style="margin:10px 0 0">Not sure how? <a href="/guide#setup" target="_blank">The guide shows each step with pictures</a>, or <a href="#today" data-do="tour">take the one-minute tour</a>.</p></div>`;
 }
 async function pageToday() {
-  const [st, top, rem, bank, dc] = await Promise.all([api("/api/status"), api("/api/jobs?tab=top"), api("/api/reminders?days=2"),
-    api("/api/bank").catch(() => null), api("/api/discord/status").catch(() => ({}))]);
+  state.me ||= await api("/api/me");
+  const [st, top, rem, bank, dc, prefs] = await Promise.all([api("/api/status"), api("/api/jobs?tab=top"), api("/api/reminders?days=2"),
+    api("/api/bank").catch(() => null), api("/api/discord/status").catch(() => ({})), api("/api/prefs").catch(() => null)]);
   state.status = st;
   const b = st.budget, lr = st.last_run, pc = st.pipeline_counts;
   const active = ["Saved", "Preparing", "Ready to apply", "Applied", "Assessment", "Interviewing", "Offer"].reduce((n, k) => n + (pc[k] || 0), 0);
@@ -393,7 +406,7 @@ async function pageToday() {
     ${pageHead(greet, lr ? `Last search ${ago(lr.started_at)} · ${lr.stats?.new ?? 0} new jobs · ${lr.stats?.top_picks ?? 0} top picks` : "No searches yet — run your first one.",
       `<button data-do="go" data-a="#jobs">Browse all jobs</button>`)}
     ${st.missed_slots.length ? `<div class="banner">${icon("bell")}<span class="grow">The ${st.missed_slots.join(", ")} search didn't run (the Mac was asleep or the app was closed).</span><button class="primary" data-do="runNow">Run it now</button></div>` : ""}
-    ${setupSteps(st, st.secrets, bank)}
+    ${setupSteps(st, st.secrets, bank, prefs)}
     <div class="grid">
       <a class="card stat" href="#jobs"><div class="label">Top picks</div><div class="n">${top.jobs.length}</div><div class="sub">from the latest search</div></a>
       <a class="card stat" href="#pipeline"><div class="label">Active applications</div><div class="n">${active}</div><div class="sub">${pc["Applied"] || 0} applied, ${pc["Interviewing"] || 0} interviewing</div></a>
@@ -1047,11 +1060,11 @@ const SETUP_KEYS = [
     `<ol><li>Open <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com → API keys ↗</a> and sign in.</li>
      <li>Add a few dollars of credit under <b>Billing</b> (reading your wishes costs well under a cent; a tailored resume about 6¢).</li>
      <li>Click <b>Create key</b>, name it “Job Radar”, copy it (it starts with <code>sk-ant-</code>) and paste it below.</li></ol>`],
-  ["theirstack_api_key", "TheirStack API key", "The job-search API. Finds intern and new-grad postings from the last 24 hours.",
+  ["theirstack_api_key", "TheirStack API key (optional)", "Adds more postings, LinkedIn's included. The free sources work without it.",
     `<ol><li>Sign up at <a href="https://app.theirstack.com" target="_blank" rel="noopener">app.theirstack.com ↗</a>.</li>
      <li>Go to <a href="https://app.theirstack.com/settings/api-key" target="_blank" rel="noopener">Settings → API key ↗</a> and copy the key.</li>
      <li>Paste it below. Each job returned uses 1 credit; one search returns at most 25.</li></ol>`],
-  ["discord_webhook", "Discord webhook URL", "Where new jobs are sent.",
+  ["discord_webhook", "Discord webhook URL (optional)", "Sends new jobs to your phone or computer through Discord.",
     `<ol><li>In your Discord server, hover a channel → ⚙ <b>Edit Channel</b> → <b>Integrations</b> → <b>Webhooks</b> → <b>New Webhook</b>.</li>
      <li>Click <b>Copy Webhook URL</b> and paste it below. Press <b>Test</b> to check it (nothing is posted).</li></ol>`],
 ];
@@ -1060,15 +1073,8 @@ settingsTabs.setup = async (el) => {
   const isSet = Object.fromEntries(keys.keys.map((k) => [k.name, k.set]));
   const f = prefs.filters;
   const chips = (label, xs) => (xs && xs.length ? `<div class="small" style="margin-top:4px"><span class="muted">${label}:</span> ${xs.map((x) => `<span class="chip">${esc(x)}</span>`).join(" ")}</div>` : "");
-  el.innerHTML = `<div class="banner info">${icon("key")}<span class="grow">Three keys and a sentence about the jobs you want. That's all. Only internships, co-ops and new-grad roles are ever shown, posted in the last 24 hours${state.me.owner ? " (your two shared job sheets are copied in full, whatever the date)" : ""}.</span></div>
-    ${SETUP_KEYS.map(([name, label, why, how], i) => `<div class="card"><div class="step ${isSet[name] ? "done" : ""}" style="align-items:flex-start;border:0"><span class="ic">${isSet[name] ? "✓" : i + 1}</span>
-      <div class="grow"><h2 style="margin:0">${label}</h2><p class="small muted" style="margin:2px 0 6px">${why}</p><div class="small">${how}</div>
-      <div class="setup-key" data-key="${name}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-        <input type="password" autocomplete="off" spellcheck="false" style="flex:1;min-width:220px" placeholder="${isSet[name] ? "•••••••• saved. Paste to replace" : "Paste here"}" aria-label="${label}">
-        <button class="primary" data-a="save">Save</button>
-        ${isSet[name] ? `<span class="keystate"><span class="dot ok"></span>Saved</span><button class="sm" data-a="test">Test</button>` : `<span class="keystate"><span class="dot"></span>Not set</span>`}
-      </div></div></div></div>`).join("")}
-    <div class="card"><div class="step ${f ? "done" : ""}" style="align-items:flex-start;border:0"><span class="ic">${f ? "✓" : 4}</span><div class="grow">
+  el.innerHTML = `<div class="banner info">${icon("key")}<span class="grow">Start with the jobs you want, then the Anthropic key, which turns on the AI. The other two keys are optional. <a href="/guide#setup" target="_blank">Show me with pictures</a>. Only internships, co-ops and new-grad roles are ever shown, posted in the last 24 hours${state.me.owner ? " (your two shared job sheets are copied in full, whatever the date)" : ""}.</span></div>
+    <div class="card"><div class="step ${f ? "done" : ""}" style="align-items:flex-start;border:0"><span class="ic">${f ? "✓" : 1}</span><div class="grow">
       <h2 style="margin:0">What jobs do you want?</h2>
       <p class="small muted" style="margin:2px 0 8px">Write it the way you'd tell a friend. The search follows it. Example: “Software or data internships and new-grad roles in Canada, Toronto or remote. No sales or hardware.”</p>
       <textarea id="prefText" rows="4" maxlength="2000" style="width:100%" aria-label="Describe the jobs you want">${esc(prefs.text || "")}</textarea>
@@ -1077,7 +1083,14 @@ settingsTabs.setup = async (el) => {
         ${chips("Levels", f.levels.map((l) => (l === "intern" ? "Internships / co-ops" : "New grad")))}${chips("Title words", f.title_terms)}${chips("Countries", f.countries)}${chips("Cities", f.cities)}
         ${chips("Must mention", f.must_have_skills)}${chips("Never", f.exclude)}${f.remote_only ? chips("Workplace", ["Remote only"]) : ""}
         <p class="tiny muted" style="margin-top:6px">${prefs.how === "ai" ? "Read by Claude with your key." : prefs.how === "set" ? "Set for you. Editing the text above and saving replaces these filters." : "Read by the simple parser (add an Anthropic key for smarter reading)."}</p>` : ""}</div>
-    </div></div></div>`;
+    </div></div></div>
+    ${SETUP_KEYS.map(([name, label, why, how], i) => `<div class="card"><div class="step ${isSet[name] ? "done" : ""}" style="align-items:flex-start;border:0"><span class="ic">${isSet[name] ? "✓" : i + 2}</span>
+      <div class="grow"><h2 style="margin:0">${label}</h2><p class="small muted" style="margin:2px 0 6px">${why}</p><div class="small">${how}</div>
+      <div class="setup-key" data-key="${name}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        <input type="password" autocomplete="off" spellcheck="false" style="flex:1;min-width:220px" placeholder="${isSet[name] ? "•••••••• saved. Paste to replace" : "Paste here"}" aria-label="${label}">
+        <button class="primary" data-a="save">Save</button>
+        ${isSet[name] ? `<span class="keystate"><span class="dot ok"></span>Saved</span><button class="sm" data-a="test">Test</button>` : `<span class="keystate"><span class="dot"></span>Not set</span>`}
+      </div></div></div></div>`).join("")}`;
   $$(".setup-key", el).forEach((row) => {
     const name = row.dataset.key, inp = $("input", row);
     const save = async () => {
@@ -1342,6 +1355,7 @@ function paletteItems(q) {
   const items = Object.entries(PAGES_META).filter(([k]) => k !== "review").map(([k, l]) => ({ label: `Go to ${l}`, hint: "page", run: () => (location.hash = "#" + k) }));
   items.push({ label: "Run search now", hint: "action", run: runNow }, { label: "Toggle dark mode", hint: "action", run: () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") },
     { label: "Add API keys", hint: "settings", run: () => { state.settingsTab = "keys"; location.hash = "#settings"; route(); } },
+    { label: "Open the guide", hint: "help", run: () => window.open("/guide", "_blank", "noopener") }, { label: "Take the tour", hint: "help", run: () => tour() },
     { label: "Set up Discord bot", hint: "settings", run: () => { state.settingsTab = "discord"; location.hash = "#settings"; route(); } });
   const f = q ? items.filter((i) => i.label.toLowerCase().includes(q.toLowerCase())) : items;
   if (q) f.push({ label: `Search jobs for “${q}”`, hint: "search", run: () => searchJobs(q) });
@@ -1401,6 +1415,51 @@ function shortcuts() {
   $("button", m).onclick = () => m.remove(); $("button", m).focus();
 }
 
+// ---------------- first-time tour ----------------
+const TOUR = [
+  [null, "Welcome to Job Radar", "It finds internships, co-ops and new-grad jobs, helps you write a resume for each, and keeps track of where you applied. This tour takes about a minute."],
+  ['[data-page="settings"]', "1. Set it up", "Settings, then Get started. Say what jobs you want and add your AI key. Each step says where to get what it asks for."],
+  ['[data-page="studio"]', "2. Tell it about you", "In Resume Studio, open Your facts. Add your details and what you've done. The AI may use only what's there, so it can't make things up."],
+  ["#runBtn", "3. Find jobs", "Press this to search now. It also searches by itself twice a day."],
+  ['[data-page="jobs"]', "4. Pick the good ones", "Best matches come first. Press Save on the ones you want, and Dismiss on the rest."],
+  ['[data-page="pipeline"]', "5. Keep track", "Saved jobs wait here. Move each one along: applied, online assessment, interview, offer."],
+  ['[data-page="emails"]', "6. Let email help", "Connect Gmail and it sorts replies, tests and interviews for you. This is optional."],
+  ['a[href="/guide"]', "Stuck? Open Help", "The guide covers every page with pictures. The small ? beside a page's title opens the part about that page."],
+];
+function tour(i = 0) {
+  $("#tour")?.remove();
+  const end = (go) => { $("#tour")?.remove(); $("#side").classList.remove("open"); $("#side").style.transition = ""; document.removeEventListener("keydown", onKey, true); localStorage.setItem("jr.tour", "1"); if (go) { state.settingsTab = "setup"; location.hash = "#settings"; } };
+  const [sel, title, text] = TOUR[i], last = i === TOUR.length - 1;
+  const target = sel && $("#side " + sel);
+  $("#side").style.transition = "none"; // the ring is placed from where the menu is, so it must be there already
+  $("#side").classList.toggle("open", !!target && innerWidth <= 960);
+  target?.scrollIntoView({ block: "nearest" });
+  const box = document.createElement("div");
+  box.id = "tour";
+  box.innerHTML = `<div class="ring"></div><div class="tcard" role="dialog" aria-modal="true" aria-labelledby="tTi" aria-describedby="tTx"><h2 id="tTi">${title}</h2><p id="tTx">${text}</p>
+    <div class="actionbar"><button class="ghost" data-t="end">${last ? "Close" : "Skip"}</button><span class="grow"></span>${i ? `<button data-t="back">Back</button>` : ""}<button class="primary" data-t="next">${last ? "Set it up now" : i ? "Next" : "Show me"}</button></div></div>`;
+  document.body.append(box);
+  const place = () => {
+    const r = target?.getBoundingClientRect(), ring = $(".ring", box), card = $(".tcard", box);
+    if (!r || !r.width) { ring.style.cssText = "left:50%;top:50%;width:0;height:0"; card.style.cssText = "left:50%;top:50%;transform:translate(-50%,-50%)"; return; }
+    ring.style.cssText = `left:${r.left - 4}px;top:${r.top - 4}px;width:${r.width + 8}px;height:${r.height + 8}px`;
+    const beside = r.right + 20 + card.offsetWidth < innerWidth;
+    const x = beside ? r.right + 20 : Math.max(12, (innerWidth - card.offsetWidth) / 2), y = beside ? r.top - 12 : r.bottom + 16 + card.offsetHeight < innerHeight ? r.bottom + 16 : r.top - card.offsetHeight - 16;
+    card.style.cssText = `left:${x}px;top:${Math.max(12, Math.min(y, innerHeight - card.offsetHeight - 12))}px`;
+  };
+  function onKey(e) {
+    if (e.key === "Escape") { e.stopPropagation(); end(); }
+    else if (e.key === "Tab") { const b = $$("#tour button"), k = b.indexOf(document.activeElement); e.preventDefault(); b[(k + (e.shiftKey ? b.length - 1 : 1)) % b.length].focus(); }
+  }
+  document.addEventListener("keydown", onKey, true);
+  const step = (n) => { document.removeEventListener("keydown", onKey, true); tour(n); };
+  $('[data-t="end"]', box).onclick = () => end();
+  $('[data-t="next"]', box).onclick = () => (last ? end(true) : step(i + 1));
+  if (i) $('[data-t="back"]', box).onclick = () => step(i - 1);
+  place();
+  $('[data-t="next"]', box).focus();
+}
+
 // ---------------- routing ----------------
 const pages = { today: pageToday, jobs: pageJobs, pipeline: pagePipeline, emails: pageEmails, network: pageNetwork, add: pageAdd, runs: pageRuns, settings: pageSettings };
 async function route(soft = false) {
@@ -1435,7 +1494,11 @@ $("#scrim").onclick = closeDrawer;
 $("#runBtn").onclick = runNow;
 $("#gsearch").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.value.trim()) searchJobs(e.target.value.trim()); });
 $(".search .kbd").addEventListener("click", openPalette);
-refreshCounts(); setInterval(refreshCounts, 60000);
+refreshCounts().then(() => { // a new account sees the tour once; the guide can start it again
+  const st = state.status, asked = new URLSearchParams(location.search).has("tour");
+  if (asked) history.replaceState(null, "", "/" + location.hash);
+  if (asked || (st && !st.last_run && !localStorage.getItem("jr.tour"))) tour();
+}); setInterval(refreshCounts, 60000);
 bgRender(); bgPoll();
 if (BG.tasks.some((t) => t.kind === "search" && t.status === "running")) { $("#runBtn").disabled = true; $("#runBtn").textContent = "Searching…"; }
 // first render happens in studio.js after it registers its pages

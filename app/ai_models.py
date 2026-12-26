@@ -63,6 +63,15 @@ def cost(model_id: str, tin: int, tout: int) -> float:
     return tin / 1e6 * pi + tout / 1e6 * po
 
 
+def usable(settings: dict) -> str:
+    """The model chosen in Resume Studio, or the best one there is a key for when the chosen one has none."""
+    want = settings.get("tailor_model") or DEFAULT
+    if want in BY_ID and secrets.get(KEY[split(want)[0]]):
+        return want
+    have = {p for p, k in KEY.items() if secrets.get(k)}
+    return next((m for m in ("anthropic:claude-sonnet-5-6", *BY_ID) if m.split(":")[0] in have), want)
+
+
 def catalog() -> list[dict]:
     have = {p: bool(secrets.get(k)) for p, k in KEY.items()}
     return [{**{k: v for k, v in m.items() if k != "price"}, "provider": m["id"].split(":")[0],

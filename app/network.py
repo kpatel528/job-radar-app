@@ -767,7 +767,7 @@ def write_messages(ids: list[int]) -> float:
                              "student applied": next((r[-6:].strip() for r in lead.reasons or [] if r.startswith("You applied")), None)}}
             given[c.id] = redact(json.dumps(d, ensure_ascii=False), w["name"])
             people.append((c.id, c.mode, c.kind, lead.name, lead.hiring))
-        model = settings.get("tailor_model") or ai_models.DEFAULT
+        model = ai_models.usable(settings)
         user = "PEOPLE:\n" + "\n".join(given.values())
         pi, po = ai_models.price(model)
         est = (len(SYSTEM) + len(library) + len(user)) / 3e6 * pi + 700 * len(ids) / 1e6 * po

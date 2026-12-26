@@ -27,7 +27,7 @@ SECURE_COOKIE = "__Host-jr_session"  # over HTTPS: browsers then refuse a copy s
 OLD_COOKIE_ENDS = 1801440000  # 2027-02-01: sign-ins made before the rename have all expired by then
 SESSION_DAYS = 30
 OPEN_PATHS = ("/login", "/api/login", "/api/discord/interactions", "/api/cron/", "/static/", "/favicon",
-              "/metrics", "/healthz", "/readyz", "/privacy")  # /metrics checks its own bearer token in the cloud
+              "/metrics", "/healthz", "/readyz", "/privacy", "/guide")  # /metrics checks its own bearer token in the cloud
 
 
 # ---------------- sessions and accounts ----------------

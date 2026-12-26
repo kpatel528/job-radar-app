@@ -301,11 +301,18 @@ async function studioHistory(el) {
 async function studioFacts(el) {
   const f = await api("/api/facts");
   const on = f.entries.reduce((n, e) => n + e.facts.filter((x) => x.on).length, 0);
-  el.innerHTML = `<div class="card"><p class="small">These are the only things the AI may say about you. <b>${on}</b> facts are ticked. Unticked facts are never used —
-      they start unticked when your old resumes disagree with each other or with your skills profile (e.g. Docker, C#, Java), or appear in only one version. Tick anything that's true.</p>
-      <div class="actionbar"><label class="field" style="flex:1"><span>Your website (shown as "Portfolio" at the top of new resumes)</span>
-        <input id="ctWeb" type="url" placeholder="https://yourname.com" value="${esc(f.website)}"></label><button class="sm" id="ctWebGo">Save</button></div>
-      <details class="small"><summary>Add an experience or project</summary><div class="form-grid" style="margin-top:8px">
+  const c = f.contact, box = (id, label, v, ph = "", type = "text") => `<label class="field"><span>${label}</span><input id="${id}" type="${type}" value="${esc(v)}" placeholder="${ph}"></label>`;
+  const school = (e = {}) => `<div class="form-grid school" style="margin:8px 0 14px">${[["school", "School"], ["degree", "Degree or program"], ["dates", "Dates", "Sep 2024 – Apr 2028"], ["location", "City", "Toronto, ON"]].map(([k, l, ph = ""]) => `<label class="field"><span>${l}</span><input data-k="${k}" value="${esc(e[k] || "")}" placeholder="${ph}"></label>`).join("")}
+      <label class="field" style="grid-column:1/-1"><span>Courses worth naming (optional, separated by commas)</span><input data-k="coursework" value="${esc(e.coursework || "")}"></label></div>`;
+  el.innerHTML = `<details class="card" id="details" ${c.name ? "" : "open"}><summary><b>Your details</b> <span class="small muted">${c.name ? esc([c.name, f.education[0]?.school].filter(Boolean).join(", ")) : "Start here: name, school and skills. Every resume needs them."}</span></summary>
+      <div class="form-grid" style="margin-top:12px">${box("dtName", "Full name", c.name)}${box("dtEmail", "Email", c.email, "you@example.com", "email")}${box("dtPhone", "Phone (optional)", c.phone, "", "tel")}${box("dtLocation", "City", c.location, "Toronto, ON")}
+        ${box("dtLinkedin", "LinkedIn (optional)", c.linkedin, "linkedin.com/in/your-name")}${box("dtGithub", "GitHub (optional)", c.github, "github.com/your-name")}${box("dtWebsite", 'Your website (optional, shown as "Portfolio")', c.website, "yourname.com")}</div>
+      <h3>Education</h3><div id="dtSchools">${(f.education.length ? f.education : [{}]).map(school).join("")}</div><button type="button" class="sm" id="dtSchool">Add another school</button>
+      <h3>Skills</h3><label class="field"><span>Tools, languages and methods you have really used, separated by commas. Jobs are matched to these.</span><textarea id="dtSkills" rows="3" placeholder="Python, SQL, React, Excel">${esc(f.skill_list.join(", "))}</textarea></label>
+      <div class="actionbar"><button class="primary" id="dtGo">Save my details</button></div></details>
+    <div class="card"><h2>What you've done</h2><p class="small">These are the only things the AI may say about you. <b>${on}</b> facts are ticked. Unticked facts are never used. A fact
+      from an old resume starts unticked when your resumes disagree about it. Tick anything that's true.</p>
+      <details class="small" ${f.entries.length ? "" : "open"}><summary>Add an experience or project</summary><div class="form-grid" style="margin-top:8px">
         <label class="field"><span>Type</span><select id="neSec"><option value="project">Project</option><option value="experience">Experience</option></select></label>
         <label class="field"><span>Title</span><input id="neTi"></label><label class="field"><span>Organization</span><input id="neOrg"></label>
         <label class="field"><span>Dates</span><input id="neDa" placeholder="Jan 2026 – Present"></label><label class="field"><span>Role / tech line</span><input id="neSub"></label></div>
@@ -325,8 +332,15 @@ async function studioFacts(el) {
   $$("[data-ed]", el).forEach((d) => { const orig = d.textContent; d.onblur = async () => { if (d.textContent.trim() === orig.trim()) return; const [a, b] = ids(d.dataset.ed); await patch(`/api/facts/${a}/${b}`, { text: d.textContent }); toast("Fact saved", "ok"); }; });
   $$("[data-rm]", el).forEach((b) => (b.onclick = async () => { if (!confirm("Delete this fact?")) return; const [a, c] = ids(b.dataset.rm); await api(`/api/facts/${a}/${c}`, { method: "DELETE" }); studioFacts(el); }));
   $$("[data-add]", el).forEach((b) => (b.onclick = async () => { const t = $(`#nf-${b.dataset.add}`).value; try { await post(`/api/facts/${b.dataset.add}`, { text: t }); studioFacts(el); } catch (e) { toast(e.message, "err"); } }));
-  $("#ctWebGo").onclick = async () => { try { const r = await api("/api/contact/website", { method: "PUT", body: JSON.stringify({ website: $("#ctWeb").value }) });
-    $("#ctWeb").value = r.website; toast(r.website ? "Website saved. New resumes will show it." : "Website removed", "ok"); } catch (e) { toast(e.message, "err"); } };
+  $("#dtSchool").onclick = () => { $("#dtSchools").insertAdjacentHTML("beforeend", school()); $("#dtSchools").lastElementChild.querySelector("input").focus(); };
+  $("#dtGo").onclick = async () => {
+    const v = (id) => $(id).value.trim(), skills = v("#dtSkills").split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+    const body = { name: v("#dtName"), email: v("#dtEmail"), phone: v("#dtPhone"), location: v("#dtLocation"), linkedin: v("#dtLinkedin"), github: v("#dtGithub"), website: v("#dtWebsite"), skills,
+      education: $$("#dtSchools .school").map((d) => Object.fromEntries($$("[data-k]", d).map((i) => [i.dataset.k, i.value.trim()]))) };
+    try { await api("/api/details", { method: "PUT", body: JSON.stringify(body) }); } catch (e) { return toast(e.message, "err"); }
+    if (skills.join() !== f.skill_list.join()) api("/api/rescore", { method: "POST" }).catch(() => {});
+    toast("Saved. New resumes will use it.", "ok"); studioFacts(el);
+  };
   $("#neGo").onclick = async () => { try { const r = await post("/api/facts", { section: $("#neSec").value, title: $("#neTi").value, org: $("#neOrg").value, dates: $("#neDa").value, subtitle: $("#neSub").value });
     if (studio.writeFor === "new") studio.writeFor = r.id; studioFacts(el); } catch (e) { toast(e.message, "err"); } };
   if (studio.writeFor === "new") { $("#neTi").closest("details").open = true; $("#neTi").value = studio.newTitle || ""; $("#neTi").focus(); }

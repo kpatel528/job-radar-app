@@ -55,7 +55,7 @@ def esc(s: str) -> str:
 
 
 def header(c: dict, headline: str) -> str:
-    links = [esc(c.get("location", ""))]
+    links = [esc(c[k]) for k in ("location", "phone") if c.get(k)]
     if c.get("email"):
         links.append(rf"\href{{mailto:{c['email']}}}{{{esc(c['email'])}}}")
     for k, label in (("linkedin", "LinkedIn"), ("github", "GitHub"), ("website", "Portfolio")):

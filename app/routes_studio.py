@@ -5,10 +5,10 @@ import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from . import ai_models, budget, coach, db, documents, quick_tailor, tasks
+from . import ai_models, budget, coach, db, documents, quick_tailor, tasks, tenancy
 from . import bank as B
 from .models import Application, ApplicationEvent, Document, Job, Run
 from .settings_store import get_settings
@@ -58,7 +58,11 @@ def _tailor(body: TailorIn):
 @router.get("/api/tailor/models")
 def tailor_models():
     with db.session_scope() as s:
-        return {"models": ai_models.catalog(), "default": get_settings(s).get("tailor_model") or ai_models.DEFAULT}
+        models = ai_models.catalog()
+        if not tenancy.is_owner():  # the only AI key other accounts can add is Anthropic's
+            models = [m for m in models if m["available"] or m["provider"] == "anthropic"]
+        default = ai_models.usable(get_settings(s))
+        return {"models": models, "default": default if any(m["id"] == default for m in models) else "anthropic:claude-sonnet-5-6"}
 
 
 class ModelIn(BaseModel):
@@ -209,7 +213,80 @@ def facts_list():
                     "subtitle": e.get("subtitle", ""), "note": e.get("note", ""),
                     "facts": [{"id": v["id"], "text": v["text"], "on": v.get("status") == "approved", "source": v.get("source", ""),
                                "note": v.get("note", "")} for v in vs]})
-    return {"entries": out, "skills": bk.get("skills", {}), "website": bk["contact"].get("website", "")}
+    return {"entries": out, "skills": bk.get("skills", {}), "website": bk["contact"].get("website", ""),
+            "contact": {k: bk["contact"].get(k) or "" for k in CONTACT},
+            "education": [{k: str(e.get(k) or "") for k in SCHOOL} | {"coursework": ", ".join(e.get("coursework") or [])} for e in bk.get("education") or []],
+            "skill_list": _skill_list(bk)}
+
+
+CONTACT = ("name", "email", "phone", "location", "linkedin", "github", "website")
+SCHOOL = ("school", "degree", "dates", "location")
+WEB_RX = r"(https?://)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/[A-Za-z0-9._~/-]*)?"  # these go straight into LaTeX, so nothing else is allowed
+
+
+def _skill_list(bk: dict) -> list[str]:
+    sk = bk.get("skills") or {}
+    return list(dict.fromkeys(x for lvl in ("strong", "working", "exposure") for x in sk.get(lvl) or []))
+
+
+class SchoolIn(BaseModel):
+    school: str = Field(default="", max_length=160)
+    degree: str = Field(default="", max_length=200)
+    dates: str = Field(default="", max_length=60)
+    location: str = Field(default="", max_length=80)
+    coursework: str = Field(default="", max_length=600)
+
+
+class DetailsIn(BaseModel):
+    name: str = Field(max_length=100)
+    email: str = Field(default="", max_length=200)
+    phone: str = Field(default="", max_length=30)
+    location: str = Field(default="", max_length=80)
+    linkedin: str = Field(default="", max_length=200)
+    github: str = Field(default="", max_length=200)
+    website: str = Field(default="", max_length=200)
+    education: list[SchoolIn] = Field(default=[], max_length=6)
+    skills: list[str] = Field(default=[], max_length=120)
+
+
+@router.put("/api/details")
+def details_save(body: DetailsIn):
+    """What every resume shows whatever the job: name, contact details, schools and skills. Typed by you, never by the AI."""
+    c = {k: " ".join(getattr(body, k).split()) for k in CONTACT}
+    if not c["name"]:
+        raise HTTPException(400, "Add your name.")
+    if c["email"] and not re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}", c["email"]):
+        raise HTTPException(400, "That doesn't look like an email address.")
+    if c["phone"] and not re.fullmatch(r"[0-9 +().-]{7,30}", c["phone"]):
+        raise HTTPException(400, "Use only digits, spaces and + ( ) - in the phone number.")
+    for k, label, eg in (("linkedin", "LinkedIn", "linkedin.com/in/your-name"), ("github", "GitHub", "github.com/your-name"), ("website", "website", "yourname.com")):
+        if c[k] and not re.fullmatch(WEB_RX, c[k], re.I):
+            raise HTTPException(400, f"That doesn't look like a {label} address. Example: {eg}")
+    if c["website"] and not c["website"].lower().startswith("http"):
+        c["website"] = "https://" + c["website"]
+    bk = B.load()
+    bk["contact"] = {**bk["contact"], **c}
+    before = bk.get("education") or []
+    rows = []
+    for e in body.education:
+        row = {k: " ".join(getattr(e, k).split()) for k in SCHOOL}
+        if not row["school"]:
+            continue
+        old = next((x for x in before if x.get("school") == row["school"] and x.get("degree") == row["degree"]), {})
+        rows.append({**old, **row, "coursework": [x.strip() for x in e.coursework.split(",") if x.strip()]})
+    bk["education"] = rows
+    want = list(dict.fromkeys(" ".join(x.split())[:60] for x in body.skills if x.strip()))
+    if want != _skill_list(bk):  # a skill keeps the level it had; a new one counts as one you have used
+        sk = dict(bk.get("skills") or {})
+        low = {x.lower() for x in want}
+        for lvl in ("strong", "working", "exposure"):
+            sk[lvl] = [x for x in sk.get(lvl) or [] if x.lower() in low]
+        have = {x.lower() for x in _skill_list({"skills": sk})}
+        sk["working"] += [x for x in want if x.lower() not in have]
+        sk["gaps"] = [x for x in sk.get("gaps") or [] if x.lower() not in low]
+        bk["skills"] = sk
+    B.save(bk)
+    return {"ok": True}
 
 
 class WebsiteIn(BaseModel):

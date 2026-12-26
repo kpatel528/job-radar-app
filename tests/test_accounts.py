@@ -400,3 +400,63 @@ def test_every_account_can_connect_its_own_gmail(site):
     assert "abcd" not in a.get("/api/secrets").text
     from app.config import WEB_DIR
     assert '["setup", "Get started"], ["keys", "Gmail & API keys"]' in (WEB_DIR / "app.js").read_text()  # where "Connect Gmail" leads
+
+
+# ---------------- what a new person needs before their first resume ----------------
+def test_new_person_can_fill_in_their_details(site, monkeypatch):
+    monkeypatch.setenv("JR_DB_STORAGE", "1")
+    from app import bank, latex
+    from app.config import load_profile
+    a, _ = _signup(site, "a@example.com")
+    uid = a.get("/api/me").json()["id"]
+    body = {"name": "Test Person", "email": "a@example.com", "phone": "416 555 0100", "location": "Ottawa, ON", "linkedin": "linkedin.com/in/test-person",
+            "website": "example.com", "education": [{"school": "Test College", "degree": "Diploma, Testing", "dates": "2025 – 2027", "location": "Ottawa, ON", "coursework": "Databases, Statistics"}, {"school": ""}],
+            "skills": ["Python", " SQL ", "Python", ""]}
+    put = lambda **kw: a.put("/api/details", json={**body, **kw}, headers=H)  # noqa: E731
+    assert put().status_code == 200
+    f = a.get("/api/facts").json()
+    assert f["contact"]["name"] == "Test Person" and f["contact"]["website"] == "https://example.com" and f["skill_list"] == ["Python", "SQL"]
+    assert len(f["education"]) == 1 and f["education"][0]["coursework"] == "Databases, Statistics"
+    with tenancy.acting_as(uid):
+        head = latex.header(bank.load()["contact"], "")
+        assert "Test Person" in head and "416 555 0100" in head
+        assert load_profile()["skills"]["working"] == ["Python", "SQL"]  # jobs are matched to these
+    for bad in ({"name": " "}, {"email": "x}{y@example.com"}, {"phone": "\\input"}, {"linkedin": "linkedin.com/in/a}{b"}, {"website": "javascript:alert(1)"}):
+        assert put(**bad).status_code == 400, bad
+    assert put(skills=["SQL"]).status_code == 200 and a.get("/api/facts").json()["skill_list"] == ["SQL"]
+    assert bank.load()["contact"]["name"] != "Test Person"  # the owner's own details are untouched
+
+
+def test_details_keep_skill_levels_and_gaps(site, monkeypatch):
+    monkeypatch.setenv("JR_DB_STORAGE", "1")
+    from app import bank
+    a, _ = _signup(site, "a@example.com")
+    with tenancy.acting_as(a.get("/api/me").json()["id"]):
+        bank.save({**bank.empty_bank(), "skills": {"strong": ["Python"], "exposure": ["Go"], "gaps": ["Rust", "Java"]}})
+    assert a.put("/api/details", json={"name": "T", "skills": ["Python", "Go", "Java"]}, headers=H).status_code == 200
+    with tenancy.acting_as(a.get("/api/me").json()["id"]):
+        assert bank.load()["skills"] == {"strong": ["Python"], "exposure": ["Go"], "gaps": ["Rust"], "working": ["Java"]}
+
+
+def test_ai_uses_a_model_you_have_a_key_for(site):
+    from app import ai_models
+    a, _ = _signup(site, "a@example.com")
+    assert a.post("/api/secrets/anthropic_api_key", json={"value": "sk-ant-test-0000000000000000"}, headers=H).status_code == 200
+    m = a.get("/api/tailor/models").json()
+    assert m["default"].startswith("anthropic:") and {x["provider"] for x in m["models"]} == {"anthropic"}
+    assert ai_models.usable({"tailor_model": "openai:gpt-6.2-sol"}) == "openai:gpt-6.2-sol"  # no key at all: the message names the chosen one
+
+
+def test_guide_is_open_and_its_links_lead_somewhere(site):
+    import re
+
+    from app.config import WEB_DIR
+    r = _client(site).get("/guide")
+    assert r.status_code == 200
+    ids = set(re.findall(r'id="([\w-]+)"', r.text))
+    assert not [x for x in re.findall(r'href="#([\w-]+)"', r.text) if x not in ids]
+    js = (WEB_DIR / "app.js").read_text()
+    used = set(re.findall(r'"([a-z-]+)"', re.search(r"const HELP = \{(.*?)\};", js)[1])) | set(re.findall(r"/guide#([a-z-]+)", js))
+    assert used <= ids, used - ids
+    pics = re.findall(r'<img[^>]*src="/static/(guide/[\w.-]+)\?v=[0-9a-f]{10}"[^>]*alt="([^"]+)"', r.text)
+    assert pics and len(pics) == r.text.count("<img ") and all((WEB_DIR / p).is_file() for p, _ in pics)

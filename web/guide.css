@@ -1,0 +1,33 @@
+/* The how-to guide, shared with the browser extension (form-filler/guide.css is a copy). Pictures carry numbered markers placed in percent. */
+.g { max-width: 1120px; margin: 0 auto; padding: 32px 20px 80px; font-size: 16px; line-height: 1.6; }
+.g h1 { font-size: 30px; line-height: 1.2; margin: 0 0 8px; } .g h2 { font-size: 22px; line-height: 1.3; margin: 0 0 6px; } .g h3 { font-size: 17px; margin: 24px 0 4px; }
+.g p { margin: 0 0 12px; max-width: 68ch; color: inherit; } .g ol, .g ul { margin: 0 0 14px; padding-left: 24px; max-width: 68ch; } .g li { margin: 5px 0; }
+.g a { text-decoration: underline; text-underline-offset: 2px; }
+.g-top { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; margin-bottom: 20px; font-size: 15px; }
+.g-find { width: 100%; max-width: 560px; font: inherit; padding: 11px 14px; border: 1px solid var(--field, var(--line-2)); border-radius: 10px; background: var(--surface); color: inherit; }
+#hits { min-height: 1.6em; margin: 6px 0 0; color: var(--muted); font-size: 15px; }
+.g-body { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 44px; margin-top: 14px; }
+.g-toc { position: sticky; top: 16px; align-self: start; max-height: calc(100vh - 32px); overflow: auto; font-size: 15px; }
+.g-toc div + div { margin-top: 16px; } .g-toc b { display: block; margin: 0 0 2px; font-size: 13px; color: var(--muted); }
+.g-toc a { display: block; padding: 4px 8px; margin-left: -8px; border-radius: 7px; color: inherit; text-decoration: none; } .g-toc a:hover { background: var(--acc-soft); }
+.g-body section { border: 0; border-top: 1px solid var(--line); padding: 30px 0; scroll-margin-top: 8px; } .g-body section:first-child { border: 0; padding-top: 0; }
+.shot { margin: 16px 0 20px; }
+.pic { position: relative; width: fit-content; max-width: 100%; }
+.pic img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line-2, var(--line)); border-radius: 10px; }
+.pic i { position: absolute; transform: translate(-75%, -105%); }
+.pic i, .marks li::before { width: 24px; height: 24px; border-radius: 50%; background: #c2185b; color: #fff; font: 700 13px/24px system-ui, sans-serif; text-align: center; box-shadow: 0 0 0 2px #fff; }
+.zoom { display: block; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: zoom-in; max-width: 100%; }
+.g .marks { list-style: none; counter-reset: m; padding: 0; margin-top: 14px; } .marks li { counter-increment: m; position: relative; padding-left: 36px; margin: 8px 0; } .marks li::before { content: counter(m); position: absolute; left: 2px; top: 1px; box-shadow: none; }
+.tip { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 12px 16px; max-width: 68ch; margin: 0 0 14px; }
+.g details { border-top: 1px solid var(--line); max-width: 68ch; } .g details:last-of-type { border-bottom: 1px solid var(--line); }
+.g summary { cursor: pointer; padding: 11px 0; font-weight: 600; } .g details p { margin-bottom: 14px; }
+.g kbd { font: 600 13px/1 ui-monospace, monospace; border: 1px solid var(--line-2, var(--line)); border-radius: 5px; padding: 2px 6px; background: var(--surface); }
+.g table { border-collapse: collapse; margin: 0 0 14px; } .g th, .g td { text-align: left; vertical-align: top; padding: 8px 18px 8px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+#big { width: 100vw; height: 100dvh; max-width: none; max-height: none; border: 0; padding: 60px 16px 16px; background: var(--bg); color: inherit; overflow: auto; }
+#big .pic { margin: 0 auto; max-width: none; } #big img { max-width: none; } #big button { position: fixed; top: 12px; right: 16px; z-index: 1; }
+@media (max-width: 820px) {
+  .g { padding: 20px 16px 60px; } .g h1 { font-size: 26px; }
+  .g-body { grid-template-columns: minmax(0, 1fr); gap: 20px; } .g-toc { position: static; max-height: none; border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; background: var(--surface); columns: 2; } .g-toc div { break-inside: avoid; } .g-toc a { padding: 7px 8px; }
+  .pic i { width: 16px; height: 16px; font-size: 10px; line-height: 16px; box-shadow: 0 0 0 1px #fff; } #big .pic i { width: 24px; height: 24px; font-size: 13px; line-height: 24px; }
+}
+@media print { .g-toc, .g-find, .g-top { display: none; } .g-body { display: block; } .shot { break-inside: avoid; } }

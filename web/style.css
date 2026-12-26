@@ -410,3 +410,11 @@ a.stat { color: inherit; } a.stat:hover { text-decoration: none; border-color: v
 .resline { font-size: 18px; margin: 0; } .ressplit { padding: 14px 16px; border-bottom: 1px solid var(--line); } .ressplit:last-child { border-bottom: 0; } .ressplit h3 { margin: 0 0 8px; font-size: 14px; }
 .ressplit .bars { grid-template-columns: minmax(110px, 170px) 1fr 64px; margin: 5px 0; } .ressplit p { margin: 8px 0 0; }
 @media (max-width: 640px) { .ressplit .bars { grid-template-columns: 118px minmax(0, 1fr) 56px; } }
+
+/* help link beside a page title, and the first-time tour */
+.qlink { display: inline-grid; place-items: center; width: 22px; height: 22px; margin-left: 6px; border: 1px solid var(--line-2); border-radius: 50%; font-size: 13px; font-weight: 600; color: var(--muted); text-decoration: none; vertical-align: middle; }
+.qlink:hover { color: var(--acc); border-color: var(--acc); }
+#tour { position: fixed; inset: 0; z-index: 200; }
+#tour .ring { position: fixed; border-radius: 10px; box-shadow: 0 0 0 3px var(--acc), 0 0 0 200vmax rgba(10, 12, 18, .55); pointer-events: none; }
+#tour .tcard { position: fixed; width: min(360px, calc(100vw - 24px)); background: var(--surface); color: var(--ink); border-radius: 12px; padding: 18px 20px 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .3); }
+#tour .tcard h2 { margin: 0 0 6px; } #tour .tcard p { margin: 0 0 12px; line-height: 1.55; } #tour .actionbar { margin: 0; }
