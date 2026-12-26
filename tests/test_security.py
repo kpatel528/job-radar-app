@@ -1,4 +1,7 @@
 """The protections in app/security.py, app/texguard.py and app/db.py: what a stranger, or another account, must not be able to do."""
+import time
+from types import SimpleNamespace
+
 import httpx
 import pytest
 from sqlalchemy import inspect, text
@@ -56,6 +59,12 @@ def test_oversized_bodies_are_refused_with_or_without_a_length(site):  # noqa: F
 
 
 # ---------------- rate limits ----------------
+@pytest.fixture(autouse=True)
+def still_clock(monkeypatch):
+    """Limits count in fixed blocks of time. A test that runs as a new block starts would see its count begin again."""
+    monkeypatch.setattr(security, "time", SimpleNamespace(time=lambda now=time.time(): now))
+
+
 def test_password_guessing_is_stopped_even_from_many_addresses(site):  # noqa: F811
     c = _client(site)
     codes = [c.post("/api/login", json={"password": "nope", "email": "a@b.co"}, headers={**H, "x-forwarded-for": f"9.9.9.{i}"}).status_code for i in range(62)]
@@ -265,7 +274,6 @@ def test_missing_rows_are_404_and_file_names_cannot_add_headers(site):  # noqa: 
 
 
 def test_the_latex_check_stays_fast_on_a_crafted_file():
-    import time
 
     from app import texguard
     t = time.perf_counter()
