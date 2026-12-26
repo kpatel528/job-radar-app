@@ -316,6 +316,26 @@ class Contact(Base):
     message: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
+class Event(Base):
+    """Something to go to, from a published calendar (app/events.py)."""
+    __tablename__ = "events"
+    __table_args__ = (UniqueConstraint("user_id", "uid", name="uq_events_user_uid"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, default=1)
+    uid: Mapped[str] = mapped_column(String)
+    title: Mapped[str] = mapped_column(String)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    place: Mapped[str | None] = mapped_column(String, nullable=True)
+    url: Mapped[str | None] = mapped_column(String, nullable=True)
+    host: Mapped[str | None] = mapped_column(String, nullable=True)
+    why: Mapped[str | None] = mapped_column(String, nullable=True)  # Careers|Tech
+    link: Mapped[str | None] = mapped_column(String, nullable=True)  # set when a company you know is hosting
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
+    status: Mapped[str] = mapped_column(String, default="new")  # new|going|hidden
+    gone: Mapped[bool] = mapped_column(Boolean, default=False)  # no longer in its calendar
+
+
 class Reminder(Base):
     __tablename__ = "reminders"
     __table_args__ = (UniqueConstraint("user_id", "dedup_key", name="uq_reminders_user_dedup_key"),)

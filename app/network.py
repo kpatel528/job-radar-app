@@ -700,13 +700,15 @@ Each email:
 - if they applied, say so plainly in the first two sentences.
 
 The ask depends on MODE:
-- near: propose something small and concrete the student could do for them (a quick look at one problem, a small dashboard, a one-page idea), then ask for 15 minutes over coffee near their office. Say it as an offer, not as work already done.
+- near: offer to show the thing the student has already built (the one in your facts sentence) and ask for 15 minutes over coffee near their office. You may add one short, open offer such as "If there is a small task your team never gets to, I'd be glad to help with it."
 - remote: ask ONE specific question about their work or how they hire that can be answered in two lines. Don't ask to meet, call or get a job.
 
-For a company inbox, ask to be pointed to the right person on the software or data team.
+For a company inbox, ask to be pointed to the right person on the software or data team. Do the same when the person's title says Global, Group or Worldwide: they won't take a coffee with a student, but they may name someone.
+
+Everything in the message must be something the student can do as it stands, with no new work. The student writes to many companies, so never promise or offer to prepare something for this one: no custom sample, demo, sketch, mock-up, example, analysis, audit or plan, and no date, result or amount of work. Never claim to know the company's problems. Keep it modest and easy to say yes to.
 
 subject: under 7 words, specific, lower-key than marketing. linkedin: under 270 characters, same idea, starts with "Hi [name]," and ends with the ask.
-next: for the student only, one or two sentences: what to do after a reply. near: which small sample to show, then a fixed 2-week project to suggest. remote: thank them, share what was done with the advice, ask who else to talk to.
+next: for the student only, one or two sentences: what to do after a reply. near: which existing project to open and what to point at, then ask what small task would help and agree on its size before saying yes. remote: thank them, share what was done with the advice, ask who else to talk to.
 
 Return one message per PERSON with its id."""
 
@@ -715,6 +717,10 @@ def _facts() -> tuple[str, dict]:
     from .quick_tailor import _fact_library
     bk = B.load()
     return (_fact_library(bk)[0] if bk.get("entries") else ""), bk
+
+
+# An offer to make something new for one company. With several letters a day, nobody can keep that promise.
+PROMISE = re.compile(r"\bI(?:['’](?:d|ll)| (?:could|can|will|would|might))\b[^.?!\n]{0,40}?\b(?:put together|build|sketch|mock up|create|make|prepare|draft|design|write up|develop|demo|send you)\b(?! it\b)", re.I)
 
 
 def problems(m: dict, library: str, given: str, gaps: list[str]) -> list[str]:
@@ -730,6 +736,8 @@ def problems(m: dict, library: str, given: str, gaps: list[str]) -> list[str]:
         out.append("a number that isn't in your facts")
     if _gaps_mentioned(body, gaps):
         out.append("a skill you don't have")
+    if PROMISE.search(text):
+        out.append("a promise to make something new for them")
     return out
 
 
@@ -738,7 +746,7 @@ def _plain(mode: str, kind: str, company: str, hiring: str | None) -> dict:
     why = f"I saw that {company} is hiring ({hiring.split('|')[0].strip()[:80]})" if hiring else f"I came across {company} while looking at software teams"
     ask = "Could you point me to the right person on your software or data team?" if kind == "inbox" else \
         "Would you have 15 minutes for a coffee near your office?" if mode == "near" else "What would you want a new graduate to have built before applying to a team like yours?"
-    offer = " I'd be glad to do a small piece of work for you first, so you can judge for yourself." if mode == "near" else ""
+    offer = " If there is a small task your team never gets to, I'd be glad to help with it." if mode == "near" else ""
     hi = "Hi," if kind == "inbox" else "Hi [name],"
     return {"subject": f"A question about {company}"[:60], "email": f"{hi}\n\n{why}. I'm a student who builds software. [Add one line about your most relevant project.]{offer}\n\n{ask}",
             "linkedin": f"{hi} {why[:110]}. I'm a student who builds software. {ask}"[:285], "next": "", "plain": True}
@@ -769,12 +777,19 @@ def write_messages(ids: list[int]) -> float:
             try:
                 budget.check(s, settings, "ai", est)
                 s.commit()  # hand the connection back while the AI writes
-                data, tin, tout, _ = ai_models.call(model, SYSTEM, library, user, SCHEMA, 9000)
-                cost = ai_models.cost(model, tin, tout)
                 provider, short = ai_models.split(model)
-                s.add(LLMCall(provider=provider, model=short, task="network", tokens_in=tin, tokens_out=tout, est_cost=est, cost=cost, status="ok"))
-                budget.record(s, "ai", cost, f"network:{short}")
-                answer = {m["id"]: m for m in data.get("messages") or []}
+                for _ in range(2):  # a draft that broke a rule is asked for once more, with the reason
+                    data, tin, tout, _u = ai_models.call(model, SYSTEM, library, user, SCHEMA, 9000)
+                    spent = ai_models.cost(model, tin, tout)
+                    cost += spent
+                    s.add(LLMCall(provider=provider, model=short, task="network", tokens_in=tin, tokens_out=tout, est_cost=est, cost=spent, status="ok"))
+                    budget.record(s, "ai", spent, f"network:{short}")
+                    s.commit()
+                    answer |= {m["id"]: m for m in data.get("messages") or [] if m["id"] in given}
+                    again = {i: why for i, m in answer.items() if (why := problems(m, library, given[i], gaps))}
+                    if not again:
+                        break
+                    user = "PEOPLE:\n" + "\n".join(f"{given[i]}\nYour last draft was refused because of: {', '.join(why)}. Write a new one." for i, why in again.items())
             except (ai_models.ModelError, budget.BudgetExceeded, budget.NeedsConfirmation) as e:
                 log.warning("network: plain drafts used (%s)", type(e).__name__)
         for cid, mode, kind, company, hiring in people:
@@ -787,6 +802,7 @@ def write_messages(ids: list[int]) -> float:
     return round(cost, 4)
 
 
+LEGAL = re.compile(r",?\s+(?:Inc|Ltd|Limited|Corp|Corporation|LLC|ULC|Co)\.?$", re.I)
 OPT_OUT = "If you'd rather not hear from me, just say so and I won't write again."
 
 
@@ -795,8 +811,9 @@ def sender(settings: dict) -> dict:
     bk = B.load()
     c = bk.get("contact", {})
     e = next(iter(bk.get("education") or []), {})
-    return {"name": c.get("name") or "", "line": ", ".join(x for x in (e.get("degree"), e.get("school")) if x),
-            "links": [x for x in (c.get("email"), c.get("website"), c.get("linkedin")) if x],
+    degree = re.sub(r"^Bachelor['’]?s Degree,\s*", "", re.split(r"\s+[—–-]\s+", e.get("degree") or "")[0])  # the specialization is in the resume; here it is one short line
+    return {"name": c.get("name") or "", "line": ", ".join(x for x in (degree, e.get("school")) if x), "email": c.get("email") or "",
+            "links": [(label, c[k]) for label, k in (("Portfolio", "website"), ("LinkedIn", "linkedin"), ("GitHub", "github")) if c.get(k)],
             "place": settings["network"].get("address") or c.get("location") or "", "optout": OPT_OUT}
 
 
@@ -810,15 +827,15 @@ def _paragraphs(body: str) -> str:
     return f"{hi}\n\n{rest}".strip()
 
 
-def draft(c: Contact, company: str) -> dict:
+def draft(c: Contact, company: str, own: bool = True) -> dict:
     """The message with the person's name in it, or your own edited version (kept encrypted, since it can hold the name).
     The greeting and wording only: the page adds the letterhead, sign-off and ending."""
     w, m = who(c), c.message or {}
     mine = w.get("draft")
-    if mine:
+    if mine and own:
         return {**mine, "next": m.get("next") or "", "plain": False}
     body = _paragraphs(fill(m.get("email") or "", w["name"]))
-    dear = f"Dear {w['name'].split()[0]}," if w["name"] else f"Dear {company} team,"
+    dear = f"Dear {w['name'].split()[0]}," if w["name"] else f"Dear {LEGAL.sub('', company)} team,"
     return {"subject": fill(m.get("subject") or "", w["name"]), "email": re.sub(r"^\s*Hi\b[^,\n]{0,40},\s*", dear + "\n\n", body),
             "note": fill(m.get("linkedin") or "", w["name"]), "next": m.get("next") or "", "plain": bool(m.get("plain"))}
 
@@ -916,7 +933,14 @@ def look_up(contact_id: int, linkedin: str = "") -> dict:
     return {"found": bool(hit)}
 
 
-def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "", now: datetime | None = None) -> dict:
+def after_meeting(event: str) -> dict:
+    """For someone you met. Only you know what you talked about, so that line is yours to fill in (and sending waits until you do)."""
+    return {"subject": f"Good to meet you at {event}"[:90],
+            "email": f"Hi [name],\n\nIt was good to meet you at {event}. [Say one thing you talked about.]\n\nI'd like to keep in touch, and I'd be glad to hear more about your team's work over a short coffee or call.",
+            "linkedin": f"Hi [name], it was good to meet you at {event[:80]}. [Say one thing you talked about.] I'd like to keep in touch.", "next": "", "plain": True}
+
+
+def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "", now: datetime | None = None, met: str = "") -> dict:
     """Someone you found yourself: their LinkedIn link in, a draft out. Hunter is asked only when you have no address and a key is saved."""
     handle, name, company = profile(linkedin), " ".join(name.split()), " ".join(company.split())
     email = typed_email(email) if email.strip() else ""
@@ -948,14 +972,17 @@ def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "
         if old and old.status in ("sent", "replied", "no"):
             raise ValueError("This person is already under Contacted.")
         c = old or _contact(lead, {**p, "kind": "person"}, mode)
-        c.who_enc = secrets.encrypt(json.dumps({"name": p["name"], "email": p["email"], "linkedin": handle, "by_hand": bool(email)}))
+        c.who_enc = secrets.encrypt(json.dumps({"name": p["name"], "email": p["email"], "linkedin": handle, "by_hand": bool(email) and not met, **({"met": met} if met else {})}))
         c.contacted_at = c.last_sent_at = c.channel = c.follow_ups = None
         c.mode, c.status, c.kind, c.role = mode, "new", "person", (p["role"] or c.role or "")[:120]
         c.source_url, c.picked_on = p["source_url"] or c.source_url, (now or utcnow()).astimezone(TZ).date().isoformat()
         s.add(c)
+        if met:
+            c.message = after_meeting(met)
         s.flush()
         cid = c.id
-    write_messages([cid])
+    if not met:
+        write_messages([cid])
     return {"id": cid, "found": bool(hit or email), "mode": mode}
 
 

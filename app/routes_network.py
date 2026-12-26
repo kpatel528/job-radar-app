@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import NoResultFound
 
-from . import cron, db, mail, network, outbox, secrets, tasks
-from .models import Contact, Lead, utcnow
+from . import cron, db, events, mail, network, outbox, secrets, tasks
+from .models import Contact, Event, Lead, utcnow
 from .security import web_url
 from .settings_store import get_settings
 
@@ -47,7 +49,7 @@ def network_page():
                 "found_at": marks.get("network_found"), "left_today": max(0, network.MAX_PER_DAY - network.used_today(s, now)), "limit": network.MAX_PER_DAY,
                 "hunter": bool(secrets.get("hunter_api_key")), "address": settings["network"].get("address", ""),
                 "gmail": outbox.me_address() if mail.configured() else "", "replies_at": marks.get("network_replies"), "replies_error": marks.get("network_error"),
-                "sends_left": max(0, network.MAX_PER_DAY - outbox.sent_today(s, now))}
+                "sends_left": max(0, network.MAX_PER_DAY - outbox.sent_today(s, now)), **events.listed(s, now), "results": events.results(s, now)}
 
 
 class Task(BaseModel):
@@ -208,15 +210,56 @@ class NewPerson(Task):
     company: str = Field("", max_length=160)
     mode: str = Field("near", pattern="^(near|remote)$")
     email: str = Field("", max_length=254)
+    event: int | None = None  # you met them there
 
 
 @router.post("/api/network/linkedin")
 def add_from_linkedin(body: NewPerson):
     """A LinkedIn link you paste can go to Hunter (your key), never to LinkedIn."""
+    met = ""
+    if body.event:
+        with db.session_scope() as s:
+            met = s.execute(select(Event.title).where(Event.id == body.event)).scalar_one_or_none() or ""
     try:
-        return network.add_person(body.linkedin, body.name, body.company, body.mode, body.email)
+        return network.add_person(body.linkedin, body.name, body.company, body.mode, body.email, met=met)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+
+@router.post("/api/network/events")
+def read_events():
+    return events.refresh()
+
+
+class Mark(BaseModel):
+    status: str = Field(pattern="^(new|going|hidden)$")
+
+
+@router.post("/api/network/events/{eid}")
+def mark_event(eid: int, body: Mark):
+    try:
+        events.mark(eid, body.status)
+    except NoResultFound as e:
+        raise HTTPException(404, "That event is no longer listed.") from e
+    return {"ok": True}
+
+
+class Feed(BaseModel):
+    url: str = Field(max_length=400)
+
+
+@router.post("/api/network/feeds")
+def follow(body: Feed):
+    try:
+        return events.add_feed(body.url)
+    except (ValueError, httpx.HTTPError) as e:
+        raise HTTPException(400, str(e) if isinstance(e, ValueError) else "Luma didn't answer. Try again in a minute.") from e
+
+
+@router.delete("/api/network/feeds/{fid}")
+def unfollow(fid: str):
+    events.drop_feed(fid)
+    return {"ok": True}
 
 
 class Link(BaseModel):

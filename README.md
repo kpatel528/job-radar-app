@@ -79,16 +79,19 @@ owner's Discord account can use the buttons, and every click is in the audit log
 - **Emails**: every morning the job emails in your Gmail are sorted into to do, interviews and tests, rejections, and confirmations, and linked to the
   job they are about. A confirmation marks the job Applied, an invitation moves it forward and adds its deadline, and a rejection waits for you to close it.
   Sorted by fixed rules, not AI. See [Gmail](#gmail-settings--api-keys--email).
-- **Network**: people worth writing to, each with a short draft. **Near me** aims at a coffee and a small piece of work, **Remote** at one question.
+- **Network**: people worth writing to, each with a short draft. **Near me** aims at a coffee and showing something you already built, **Remote** at one question.
   Send a letter from your own Gmail with one click, or copy it. Nothing leaves without that click, and LinkedIn is only a link you open. At most 10 new
   people a day. Every hour Job Radar looks in Gmail for replies and letters that didn't arrive (it keeps that there is one, not what it says), and reminds you
   to follow up after 5 days and once more 7 days later. A reply stops the reminders; a no is final.
+  **Events** lists tech and career events around Toronto from calendars published for subscribing ([Luma](https://help.luma.com/p/ical-syncing) feeds, plus any group
+  you follow) and the Toronto Public Library's open data. You register yourself; Job Radar reminds you the day before and, the day after, to write to the people you
+  met. **Results** shows which messages get replies, and says so when there are too few to tell.
   Company websites are read only where their robots.txt allows it, the page that shows an address is saved with it, sites that refuse unsolicited messages get
   no email draft, and names and addresses are encrypted and never go to the AI. With your own [Hunter](https://hunter.io)
   key, a LinkedIn link you paste is turned into a work email that is published on the web (never a guessed one). Without a key, look the person up by hand on
   [Mailmeteor](https://mailmeteor.com/tools/linkedin-email-finder) and paste the address in. Emails copy as a formatted letter.
   Company lists: [Mississauga](https://data.mississauga.ca) and [Brampton](https://geohub.brampton.ca) open data, York Region ("Contains public sector information
-  made available under The Regional Municipality of York's Open Data Licence"), and Hacker News "Who is hiring?".
+  made available under The Regional Municipality of York's Open Data Licence"), Hacker News "Who is hiring?", and events licensed under the Open Government Licence – Toronto.
 - **Resume Studio**: a content bank set up from your finished .tex (upload it). Older resumes become candidates that you approve or
   reject. Tailoring uses approved bullets only. AI rewrites must pass a claim checker and your approval. The output uses your own LaTeX
   template and is checked: one page, fill, text layer and your check_resume.py. Then you review a diff, and the version is frozen.

@@ -34,30 +34,34 @@ class Refused(ValueError):
 
 
 # ---------------- the letter ----------------
-def _link(x: str) -> str:
-    return f"mailto:{x}" if "@" in x else x if x.startswith("http") else f"https://{x}"
+def _curly(text: str) -> str:
+    """Typed apostrophes and quotes as a printed letter has them."""
+    return re.sub(r'"([^"\n]*)"', r"“\1”", re.sub(r"(?<=\w)'(?=\w)", "’", text))
 
 
 def letter(me: dict, *, name: str, role: str, company: str, subject: str, body: str, day: date | None = None) -> dict:
-    """The email as a letter on a sheet, and the same words as plain text. Every style sits on the element itself, because mail
-    programs drop style sheets. What the page shows is exactly what is sent."""
+    """The email as a letter on a sheet, and the same words as plain text. Links are words (Portfolio, LinkedIn, GitHub), never bare
+    addresses. Every style sits on the element itself, because mail programs drop style sheets. What the page shows is exactly what is sent."""
     serif, sans, navy = "font-family:Georgia,'Times New Roman',serif", "font-family:Helvetica,Arial,sans-serif", "#1b365d"
     day = day or datetime.now(TZ).date()
-    links = "<br>".join(f'<a href="{escape(_link(x))}" style="color:{navy};text-decoration:none">{escape(re.sub(r"^https?://(www[.])?", "", x).rstrip("/"))}</a>' for x in me["links"])
-    paras = "".join(f'<p style="margin:0 0 16px;{serif};font-size:16px;line-height:26px;color:#222222">{escape(t.strip()).replace(chr(10), "<br>")}</p>'
+    address = lambda x: x if x.startswith("http") else f"https://{x}"  # noqa: E731
+    links = "&nbsp;&nbsp;|&nbsp;&nbsp;".join(f'<a href="{escape(address(url))}" style="color:{navy};text-decoration:underline">{escape(label)}</a>' for label, url in me["links"])
+    words = lambda t: escape(_curly(t), quote=False)  # noqa: E731
+    paras = "".join(f'<p style="margin:0 0 16px;{serif};font-size:16px;line-height:26px;color:#222222">{words(t.strip()).replace(chr(10), "<br>")}</p>'
                     for t in re.split(r"\n\s*\n", body.strip()))
     to = "<br>".join(x for x in (f"<b>{escape(name)}</b>" if name else "", escape(role) if name and role else "", escape(company)) if x)
-    line = f'<div style="{sans};font-size:12px;line-height:18px;color:#5a6472;padding-top:4px">{escape(me["line"])}</div>' if me["line"] else ""
+    small = f"{sans};font-size:13px;line-height:20px;color:#5a6472"
+    line = f'<div style="{small};padding-top:4px">{escape(me["line"])}</div>' if me["line"] else ""
+    mail_to = f'<a href="mailto:{escape(me["email"])}" style="color:#5a6472;text-decoration:none">{escape(me["email"])}</a>' if me.get("email") else ""
+    contact = "".join(f'<div style="{small}">{x}</div>' for x in (mail_to, links) if x)
     place = f'{escape(me["place"])}<br>' if me["place"] else ""
     html = f"""<table class="nletter" role="presentation" width="640" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="width:100%;max-width:640px;background:#ffffff;border:1px solid #d9dde3;border-collapse:separate;border-radius:0;box-shadow:none">
-<tr><td style="padding:36px 40px 0;border:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border:0;border-radius:0;box-shadow:none;background:#ffffff"><tr>
-<td valign="top" style="padding:0 16px 18px 0;border:0;border-bottom:2px solid {navy};vertical-align:top"><div style="{serif};font-size:25px;line-height:30px;color:{navy}">{escape(me["name"] or "Your name")}</div>{line}</td>
-<td valign="top" align="right" style="padding:4px 0 18px;border:0;border-bottom:2px solid {navy};vertical-align:top;text-align:right;{sans};font-size:12px;line-height:19px;color:{navy}">{links}</td></tr></table></td></tr>
+<tr><td style="padding:36px 40px 0;border:0"><div style="border-bottom:2px solid {navy};padding-bottom:16px"><div style="{serif};font-size:26px;line-height:32px;color:{navy}">{escape(me["name"] or "Your name")}</div>{line}</div></td></tr>
 <tr><td style="padding:24px 40px 0;border:0;{sans};font-size:13px;line-height:20px;color:#444c58">{day:%B} {day.day}, {day.year}<br><br>{to}</td></tr>
-<tr><td style="padding:24px 40px 0;border:0;{sans};font-size:14px;line-height:20px;color:{navy}"><b>Re: {escape(re.sub(r"^(?i:re:)[ ]*", "", subject))}</b></td></tr>
-<tr><td style="padding:18px 40px 0;border:0">{paras}<p style="margin:0;{serif};font-size:16px;line-height:26px;color:#222222">Kind regards,<br><br>{escape(me["name"])}</p></td></tr>
-<tr><td style="padding:28px 40px 30px;border:0;{sans};font-size:11px;line-height:17px;color:#6a7280">{place}{escape(me["optout"])}</td></tr></table>"""
-    plain = "\n".join([body.strip(), "", "Kind regards,", me["name"], "", *me["links"], me["place"], "", me["optout"]])
+<tr><td style="padding:24px 40px 0;border:0;{sans};font-size:14px;line-height:20px;color:{navy}"><b>Re: {words(re.sub(r"^(?i:re:)[ ]*", "", subject))}</b></td></tr>
+<tr><td style="padding:18px 40px 0;border:0">{paras}<p style="margin:0 0 6px;{serif};font-size:16px;line-height:26px;color:#222222">Kind regards,<br><br><b>{escape(me["name"])}</b></p>{contact}</td></tr>
+<tr><td style="padding:28px 40px 30px;border:0;{sans};font-size:11px;line-height:17px;color:#6a7280">{place}{words(me["optout"])}</td></tr></table>"""
+    plain = "\n".join([body.strip(), "", "Kind regards,", me["name"], *([me["email"]] if me.get("email") else []), *(f"{label}: {url}" for label, url in me["links"]), "", me["place"], me["optout"]])
     return {"letter": html, "plain": plain}
 
 
@@ -84,15 +88,16 @@ def follow_up_at(c: Contact) -> datetime | None:
 def follow_up(c: Contact, company: str) -> dict:
     """The wording of the next follow-up: short, says nothing new about you, and easy to say no to."""
     first = (network.who(c)["name"].split() or [""])[0]
-    when = mail._utc(c.contacted_at).astimezone(TZ)
+    when, first_mail = mail._utc(c.contacted_at).astimezone(TZ), network.draft(c, company)
+    meet = "coffee" in first_mail["email"].lower()  # ask again only for what the first letter asked
     if (c.follow_ups or 0) == 0:
-        ask = "My offer still stands, and I'd be glad to meet near your office whenever suits you." if c.mode == "near" else "Mine was a short question, and a two-line answer would be plenty."
+        ask = "I'd still be glad to meet for 15 minutes near your office whenever suits you." if meet else "Mine was a short question, and a two-line answer would be plenty."
         body = f"I wrote to you on {when:%B} {when.day} and wanted to check that it reached you.\n\n{ask} If someone else is the better person to ask, a name would help me a lot."
-        note = f"I wrote to you on {when:%B} {when.day}. {'Would you still have 15 minutes for a coffee?' if c.mode == 'near' else 'A two-line answer would be plenty.'} If someone else is better to ask, a name would help."
+        note = f"I wrote to you on {when:%B} {when.day}. {'Would you still have 15 minutes for a coffee?' if meet else 'A two-line answer would be plenty.'} If someone else is better to ask, a name would help."
     else:
         body = "This is my last note, so I won't take more of your time.\n\nIf it is ever useful to talk, you have my details here. Thank you for reading."
         note = "This is my last note, so I won't take more of your time. If it is ever useful to talk, I'd be glad to. Thank you for reading."
-    return {"subject": network.draft(c, company)["subject"], "email": f"Dear {first or company + ' team'},\n\n{body}", "note": f"Hi{' ' + first if first else ''}, {note}"}
+    return {"subject": first_mail["subject"], "email": f"Dear {first or network.LEGAL.sub('', company) + ' team'},\n\n{body}", "note": f"Hi{' ' + first if first else ''}, {note}"}
 
 
 def remind(s, now: datetime) -> None:

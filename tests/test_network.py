@@ -124,7 +124,7 @@ def test_find_companies_merges_and_ranks(monkeypatch):
 
 
 GOOD = "Hi [name],\n\nI applied to your data role this week and wanted to write to a person as well. Your team builds scheduling software for clinics. I built a study planner in Python that people in my class use. " \
-       "I could look at one slow report and send you a one-page idea for it.\n\nWould you have 15 minutes for a coffee near your office?"
+       "I'd be glad to show you how it plans a week.\n\nWould you have 15 minutes for a coffee near your office?"
 
 
 def ai(monkeypatch, email=GOOD):
@@ -284,10 +284,41 @@ def test_one_block_becomes_short_paragraphs():
 
 
 def test_letterhead_says_who_you_are(monkeypatch):
-    monkeypatch.setattr(bank, "load", lambda: {"contact": {"name": "Sam Ito", "email": "sam@me.test", "location": "Toronto, ON"}, "education": [{"degree": "BSc", "school": "Test College"}]})
+    monkeypatch.setattr(bank, "load", lambda: {"contact": {"name": "Sam Ito", "email": "sam@me.test", "location": "Toronto, ON", "website": "https://sam.test", "github": "github.com/sam"}, "education": [{"degree": "Bachelor's Degree, Software Engineering — Specialization: Data", "school": "Test College"}]})
     s = network.sender({"network": {"address": "1 Test St"}})
-    assert (s["name"], s["line"], s["links"], s["place"]) == ("Sam Ito", "BSc, Test College", ["sam@me.test"], "1 Test St") and "won't write again" in s["optout"]
+    assert (s["name"], s["line"], s["links"], s["place"]) == ("Sam Ito", "Software Engineering, Test College", [("Portfolio", "https://sam.test"), ("GitHub", "github.com/sam")], "1 Test St") and "won't write again" in s["optout"]
     assert network.sender({"network": {}})["place"] == "Toronto, ON"
+
+
+@pytest.mark.parametrize("line,bad", [
+    ("I could put together a small example that flags gaps.", True), ("I'd be happy to sketch a status view.", True), ("I’ll build you a demo.", True),
+    ("I built a dashboard and I'd be glad to show you how it works.", False), ("If there is a small task your team never gets to, I'd be glad to help with it.", False)])
+def test_no_promise_to_make_something_new(line, bad):
+    found = network.problems({"subject": "Hello", "email": "word " * 30 + line, "linkedin": "Hi"}, "", "", [])
+    assert ("a promise to make something new for them" in found) is bad
+
+
+def test_a_refused_draft_is_asked_for_once_more(web, monkeypatch):
+    asked = ai(monkeypatch)
+    good, call = GOOD, network.ai_models.call
+    answers = iter([good + " I could build a demo for you.", good])
+
+    def twice(*a):
+        data, *rest = call(*a)
+        text = next(answers)
+        return {"messages": [{**m, "email": text} for m in data["messages"]]}, *rest
+    monkeypatch.setattr(network.ai_models, "call", twice)
+    lead(hiring="Data Intern")
+    network.prepare({"near": 5}, NOW)
+    assert len(asked) == 2 and "refused because of: a promise" in asked[1] and "Mira" not in asked[1]
+    with db.session_scope() as s:
+        assert not any((c.message or {}).get("plain") for c in s.execute(select(Contact)).scalars())
+
+
+def test_company_teams_are_greeted_without_inc():
+    from types import SimpleNamespace as N
+    c = N(who_enc=None, message={"subject": "x", "email": "Hi,\n\nHello."})
+    assert network.draft(c, "Quill Creations Inc.")["email"].startswith("Dear Quill Creations team,")
 
 
 def test_page_headings_are_not_people(web):

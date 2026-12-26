@@ -13,7 +13,7 @@ from app.settings_store import get_settings
 H = {"X-JR": "1"}
 NOW = datetime(2026, 12, 28, 15, tzinfo=timezone.utc)  # a Monday morning in Toronto
 WORDS = "Dear Mira,\n\nI built a study planner and would like to show you one idea for it.\n\nWould you have 15 minutes?"
-ME = {"name": "Sam Ito", "line": "", "links": ["sam@me.test"], "place": "1 Test St", "optout": network.OPT_OUT}
+ME = {"name": "Sam Ito", "line": "", "email": "sam@me.test", "links": [("Portfolio", "https://sam.test/work"), ("LinkedIn", "linkedin.com/in/sam-ito")], "place": "1 Test St", "optout": network.OPT_OUT}
 
 
 class Smtp:
@@ -283,3 +283,21 @@ def test_following_up_by_hand(client):
 def test_the_letter_escapes_what_it_is_given():
     out = outbox.letter(ME, name="<b>x", role="", company="A&B", subject="Re: Hi", body="<script>1</script>")["letter"]
     assert "<script>" not in out and "A&amp;B" in out and "Re: Re:" not in out
+
+
+def test_links_are_words_not_addresses():
+    import re
+    out = outbox.letter(ME, name="Mira Solberg", role="CEO", company="Fernway", subject="Idea", body="Dear Mira,\n\nI'd like to ask about \"Atlas\".")
+    seen = re.sub(r"<[^>]+>", " ", out["letter"])
+    assert "Portfolio" in seen and "LinkedIn" in seen and "sam.test" not in seen and "linkedin.com" not in seen and "https" not in seen
+    assert 'href="https://sam.test/work"' in out["letter"] and 'href="https://linkedin.com/in/sam-ito"' in out["letter"]
+    assert "I’d like to ask about “Atlas”." in seen and "Portfolio: https://sam.test/work" in out["plain"]
+
+
+@pytest.mark.parametrize("ask,meets", [("Would you have 15 minutes for a coffee?", True), ("Could you point me to the right person?", False)])
+def test_a_follow_up_asks_only_for_what_the_letter_asked(ask, meets):
+    cid = person(contacted_at=NOW, status="sent", channel="gmail")
+    with db.session_scope() as s:
+        s.get(Contact, cid).message = {"subject": "Idea", "email": f"Hi [name],\n\n{ask}"}
+    f = outbox.follow_up(get(cid), "Fernway")
+    assert ("glad to meet" in f["email"]) is meets and ("coffee" in f["note"]) is meets

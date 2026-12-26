@@ -161,7 +161,13 @@ def _tick_one(now: datetime | None = None, run_searches: bool = True) -> dict:
             people = {"error": type(e).__name__}
         if people:
             out["network"] = people
-        from . import outbox
+        from . import events, outbox
+        try:
+            seen = events.daily(now)
+        except Exception as e:  # noqa: BLE001
+            seen = {"error": type(e).__name__}
+        if seen:
+            out["events"] = seen
         try:
             replies = outbox.replies_due(now)
         except Exception as e:  # noqa: BLE001

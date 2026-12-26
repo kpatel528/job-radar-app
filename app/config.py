@@ -24,7 +24,7 @@ DEFAULT_SETTINGS: dict = {
     "sheet_sync": {"times": ["12:03", "18:00"]},  # copy new rows from the shared job sheets (Toronto time)
     "email_sync": {"times": ["07:00"], "since": ""},  # read job emails from Gmail (Toronto time); since: first day to import, YYYY-MM-DD
     "freshness": {"first_run_hours": 24, "overlap_hours": 2, "max_age_hours": 24},  # jobs posted longer ago are never kept
-    "network": {"address": ""},  # mailing address for the end of networking emails
+    "network": {"address": "", "feeds": []},  # mailing address for the end of networking emails; Luma groups you follow
     "blocked_places": [],  # "US" and/or "QC": jobs offered only there are never kept
     "entry_level_only": True,  # only internships / co-ops / new-grad roles are eligible
     "tailor_model": "openai:gpt-6.2-sol",  # Resume Studio's default model (pick another in the Tailor tab)

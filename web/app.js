@@ -71,6 +71,12 @@ const DO = {
   netHunter: (d, el) => netHunter(N(d.a), el),
   netAddress: () => netAddress(),
   netAdd: () => netAdd(),
+  netMet: (d) => netAdd(state.net.events.find((e) => e.id === N(d.a))),
+  evMark: (d) => evMark(d.a, d.b),
+  evWhy: (d) => { state.evWhy = d.a; return netDraw(); },
+  evRefresh: (d, el) => evRefresh(el),
+  evFollow: () => evFollow(),
+  evDrop: async (d) => { await api(`/api/network/feeds/${encodeURIComponent(d.a)}`, { method: "DELETE" }); toast("Stopped following", "ok"); return pageNetwork(); },
   netMeteor: (d) => netMeteor(d.a),
   netSend: (d) => netSend(N(d.a)),
   netFollow: (d) => netFollow(N(d.a)),
@@ -643,10 +649,12 @@ const mailLink = (d) => {
 };
 
 // ---------------- Network ----------------
-const NET_VIEWS = [["near", "Near me"], ["remote", "Remote"], ["contacted", "Contacted"]];
+const NET_VIEWS = [["near", "Near me"], ["remote", "Remote"], ["contacted", "Contacted"], ["events", "Events"], ["results", "Results"]];
 const NET_GOAL = {
-  near: "Goal: meet in person. Ask for 15 minutes near their office and offer one small piece of work.",
+  near: "Goal: meet in person. Ask for 15 minutes near their office and show something you've already built.",
   remote: "Goal: advice or a referral, not a meeting. Ask one question they can answer in two lines.",
+  events: "Goal: meet people in person, then write to them the next day. One or two events a month is plenty.",
+  results: "What happened to the messages you sent, and which kind gets more replies.",
   contacted: "Follow up after about five days, at most twice. After a no, that person never comes back to your list.",
 };
 const netPerson = (id) => state.net.people.find((p) => p.id === N(id));
@@ -658,19 +666,21 @@ async function pageNetwork() {
   netDraw();
 }
 function netDraw() {
-  const d = state.net, v = state.netView, list = d.people.filter((p) => netIn(v, p)), any = d.found_at || d.people.length;
+  const d = state.net, v = state.netView, list = d.people.filter((p) => netIn(v, p)), side = v === "events" || v === "results", any = d.found_at || d.people.length || side || d.at;
   const busy = BG.tasks.some((t) => t.kind === "network" && t.status === "running");
   const waiting = d.companies[v] || 0;
-  const more = v === "contacted" ? "" : `<button data-do="netMore" data-a="${v}" ${busy || !d.left_today || !waiting ? "disabled" : ""}>Find ${Math.min(5, d.left_today) || 5} more</button>`;
-  $("#main").innerHTML = pageHead("Network", "New people every morning, each with a draft. Nothing is sent until you press Send.", any ? `<button class="ghost" data-do="netAddress">Email ending</button><button data-do="netAdd">Add from LinkedIn</button>${more}` : "") +
-    (any ? `<div class="tabs">${NET_VIEWS.map(([k, l]) => `<button data-do="netView" data-a="${k}" class="${v === k ? "on" : ""}">${l}<span class="count">${d.people.filter((p) => netIn(k, p)).length}</span></button>`).join("")}</div>
+  const more = v === "contacted" || side ? "" : `<button data-do="netMore" data-a="${v}" ${busy || !d.left_today || !waiting ? "disabled" : ""}>Find ${Math.min(5, d.left_today) || 5} more</button>`;
+  $("#main").innerHTML = pageHead("Network", "People to write to, events to meet them at, and what works. Nothing is sent until you press Send.", any && !side ? `<button class="ghost" data-do="netAddress">Email ending</button><button data-do="netAdd">Add from LinkedIn</button>${more}` : "") +
+    (any ? `<div class="tabs">${NET_VIEWS.map(([k, l]) => `<button data-do="netView" data-a="${k}" class="${v === k ? "on" : ""}">${l}${k === "results" ? "" : `<span class="count">${k === "events" ? d.events.filter((e) => !e.past).length : d.people.filter((p) => netIn(k, p)).length}</span>`}</button>`).join("")}</div>
       <p class="small muted netgoal">${NET_GOAL[v]}${v === "contacted" && d.gmail ? ` ${d.replies_at ? `Replies checked ${ago(d.replies_at)}.` : ""} <button class="sm ghost" data-do="netReplies">Check for replies</button>` : ""}</p>${v === "contacted" && d.replies_error ? `<div class="banner">${esc(d.replies_error)}</div>` : ""}${busy ? `<div class="banner">Reading company websites. This takes about a minute; you can leave this page.</div>` : ""}
-      ${list.length ? `<div class="jlist">${list.map(v === "contacted" ? netSentRow : netRow).join("")}</div>` : v === "contacted" ? empty("Nobody contacted yet", "Send a letter, or copy it and press I sent it.")
+      ${v === "events" ? evList(d) : v === "results" ? netResults(d.results) : `${list.length ? `<div class="jlist">${list.map(v === "contacted" ? netSentRow : netRow).join("")}</div>` : v === "contacted" ? empty("Nobody contacted yet", "Send a letter, or copy it and press I sent it.")
         : empty("Nobody new here", !d.left_today ? `You've had ${d.limit} new people today, the daily limit.` : waiting ? "Press Find more, or wait for tomorrow morning." : "No companies left to check. Press Refresh companies.")}
       <p class="small muted netfoot">${waiting ? `${waiting} more companies to check${v === "near" ? " in and around Toronto" : ""}. ` : ""}${d.found_at ? `List refreshed ${ago(d.found_at)}. ` : ""}<button class="sm ghost" data-do="netFind" ${busy ? "disabled" : ""}>Refresh companies</button><br>
-      Company lists: open data from Mississauga, York Region and Brampton, Hacker News hiring posts, and employers in your Job Radar.</p>`
+      Company lists: open data from Mississauga, York Region and Brampton, Hacker News hiring posts, and employers in your Job Radar.</p>`}`
       : `<div class="empty"><b>${busy ? "Finding companies" : "Find companies to write to"}</b>${busy ? "This takes about a minute." : "Job Radar reads the business lists of Mississauga, York Region and Brampton, public hiring posts, and the employers you already have."}
-         <div class="actionbar"><button class="primary" data-do="netFind" ${busy ? "disabled" : ""}>Find companies</button></div></div>`);
+         <div class="actionbar"><button class="primary" data-do="netFind" ${busy ? "disabled" : ""}>Find companies</button><button data-do="netView" data-a="events">See events near you</button></div></div>`);
+  const tabs = $("#main .tabs"), on = tabs && $(".on", tabs);
+  if (on) tabs.scrollLeft = on.offsetLeft - tabs.offsetLeft - 40; // on a phone the open tab stays in view
   $$("#main .ndraft [data-f]").forEach((el) => (el.onchange = () => netSave(el)));
 }
 function netWho(p) {
@@ -778,8 +788,72 @@ async function netReplies(el) {
 }
 // The letter keeps its look when it's pasted into Gmail or Outlook; plain-text boxes get the words.
 const netClip = (letter) => navigator.clipboard.write([new ClipboardItem({ "text/html": letter.then((l) => new Blob([l.letter], { type: "text/html" })), "text/plain": letter.then((l) => new Blob([l.plain], { type: "text/plain" })) })]);
-function netAdd() {
-  const m = modal(`<h2>Get someone's email from LinkedIn</h2><p class="small">Copy the link of their profile page, look up their email on Mailmeteor (free), and paste it below. Job Radar then writes them a letter.</p>
+// ---- events and results
+const evTime = (iso) => new Date(iso).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit", timeZone: "America/Toronto" });
+const evPart = (iso, o) => new Date(iso).toLocaleDateString("en-CA", { ...o, timeZone: "America/Toronto" });
+function evCalendar(e) {
+  const t = (iso) => new Date(iso).toISOString().replace(/[-:]|\.\d+/g, "");
+  return `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: "TEMPLATE", text: e.title, dates: `${t(e.starts)}/${t(e.ends)}`, location: e.place || "", details: e.url || "" })}`;
+}
+function evRow(e) {
+  const b = (st, text, cls = "") => `<button class="sm ${cls}" data-do="evMark" data-a="${e.id}" data-b="${st}">${text}</button>`;
+  return `<div class="evrow"><div class="evday"><span>${evPart(e.starts, { weekday: "short" })}</span><b>${evPart(e.starts, { day: "numeric" })}</b><span>${evPart(e.starts, { month: "short" })}</span></div>
+    <div><div class="t">${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)}</div>
+    <div class="small">${evTime(e.starts)}, ${esc(e.place || "place is on the event page")}</div>
+    <div class="small muted">${e.host ? `Hosted by ${esc(e.host)}` : ""}${e.link ? ` <span class="badge b-acc">${esc(e.link)}</span>` : ""}${e.gone && !e.past ? ` <span class="badge b-no">No longer listed, check the page</span>` : ""}</div>
+    <div class="acts">${e.past ? `<button class="sm primary" data-do="netMet" data-a="${e.id}">Add someone you met</button>${b("hidden", "Done")}`
+      : e.going ? `<a class="btn sm" href="${esc(evCalendar(e))}" target="_blank" rel="noopener">Add to Google Calendar ${icon("ext", 13)}</a>${b("new", "Not going")}`
+      : `${b("going", "I'm going")}${b("hidden", "Not for me", "ghost")}`}</div></div></div>`;
+}
+function evList(d) {
+  const part = (title, list) => (list.length ? `<h2>${title}</h2><div class="jlist evlist">${list.map(evRow).join("")}</div>` : "");
+  const next = d.events.filter((e) => !e.going && !e.past), why = state.evWhy || "";
+  const chips = [["", "All"], ["Tech", "Tech"], ["Careers", "Careers"]].map(([k, l]) => `<button class="sm ${why === k ? "primary" : ""}" aria-pressed="${why === k}" data-do="evWhy" data-a="${k}">${l}</button>`).join("");
+  return part("Who did you meet?", d.events.filter((e) => e.going && e.past).reverse()) + part("You're going", d.events.filter((e) => e.going && !e.past)) +
+    (next.length ? `<div class="evhead"><h2>Coming up</h2><div class="evchips">${chips}</div></div>
+      ${next.some((e) => !why || e.why === why) ? `<div class="jlist evlist">${next.filter((e) => !why || e.why === why).map(evRow).join("")}</div>` : `<p class="small muted">None of these right now.</p>`}`
+      : d.at ? empty("Nothing coming up", "New events are added every morning. You can also follow a group you like.")
+      : `<div class="empty"><b>Find events near you</b>Job Radar reads the public calendars of Toronto tech groups and the library's career workshops.<div class="actionbar"><button class="primary" data-do="evRefresh">Find events</button></div></div>`) +
+    `<p class="small muted netfoot">${d.at ? `Read ${ago(d.at)}. ` : ""}<button class="sm ghost" data-do="evRefresh">Refresh events</button><button class="sm ghost" data-do="evFollow">Follow a group</button>
+      ${d.own.map((f) => `<br>Following ${esc(f.name)} <button class="sm ghost" data-do="evDrop" data-a="${esc(f.id)}">Stop</button>`).join("")}
+      ${d.down.length ? `<br>Didn't answer last time: ${d.down.map(esc).join(", ")}.` : ""}<br>From the calendars of ${d.groups.map(esc).join(", ")}. Contains information licensed under the Open Government Licence – Toronto.</p>`;
+}
+function netResults(r) {
+  if (!r.written) return empty("No messages yet", "Once you've written to people, this shows which messages get replies.");
+  const pct = (a, n) => Math.round((a / n) * 100), splits = r.splits.filter((x) => x.parts.length > 1);
+  return `<div class="card"><p class="resline"><b>${r.replied}</b> of <b>${r.written}</b> people replied${r.no ? `, ${r.no} of them with a no` : ""}.</p>
+      <p class="small muted">${[r.days !== null ? `Half of the replies came within ${r.days < 1 ? "a day" : `${r.days} day${r.days > 1 ? "s" : ""}`}.` : "", r.after_follow_up ? `${r.after_follow_up} came after a follow-up.` : "", r.bounced ? `${r.bounced} letter${r.bounced > 1 ? "s" : ""} didn't arrive.` : ""].filter(Boolean).join(" ")}</p></div>
+    ${r.settled && !splits.length ? `<p class="small muted netfoot">Nothing to compare yet: your messages so far were all of the same kind.</p>` : r.settled ? `<h2>What gets replies</h2><div class="jlist">${splits.map((x) => `<section class="ressplit"><h3>${esc(x.split)}</h3>
+      ${x.parts.map((p) => `<div class="bars"><span>${esc(p.name)}</span><div class="bar"><div style="width:${pct(p.replies, p.of)}%"></div></div><span class="right">${p.replies} of ${p.of}</span></div>`).join("")}
+      <p class="small muted">${esc(x.verdict)}</p></section>`).join("")}</div>
+      <p class="small muted netfoot">Based on ${r.settled} people who have had ${r.wait} days to answer. Newer messages count once they're a week old.</p>`
+      : `<p class="small muted netfoot">Comparisons start once your first messages are ${r.wait} days old.</p>`}`;
+}
+async function evRefresh(el) {
+  el.disabled = true; el.textContent = "Reading calendars…";
+  try { const r = await post("/api/network/events", {}); toast(r.new ? `${r.new} new event${r.new > 1 ? "s" : ""}` : "No new events", r.new ? "ok" : ""); } catch (e) { toast(e.message, "err"); }
+  return pageNetwork();
+}
+async function evMark(id, status) {
+  const was = state.net.events.find((e) => e.id === N(id))?.going ? "going" : "new";
+  await post(`/api/network/events/${id}`, { status });
+  toast({ going: "You'll get a reminder the day before", hidden: "Removed", new: "Moved back to Coming up" }[status], "ok", status === "hidden" ? async () => { await post(`/api/network/events/${id}`, { status: was }); pageNetwork(); } : undefined);
+  return pageNetwork();
+}
+function evFollow() {
+  const m = modal(`<h2>Follow a group</h2><p class="small">Paste the link of a group's page on Luma. Its events are added here every morning.</p>
+    <label class="field"><span>Luma link</span><input id="efUrl" placeholder="luma.com/group-name"></label>
+    <div class="actionbar" style="justify-content:flex-end"><button id="efNo">Cancel</button><button class="primary" id="efYes">Follow</button></div>`);
+  $("#efUrl", m).focus();
+  $("#efNo", m).onclick = () => m.remove();
+  $("#efYes", m).onclick = async (ev) => {
+    ev.target.disabled = true;
+    try { const f = await post("/api/network/feeds", { url: $("#efUrl", m).value }); m.remove(); toast(`Following ${f.name}`, "ok"); await post("/api/network/events", {}); pageNetwork(); }
+    catch (e) { toast(e.message, "err"); ev.target.disabled = false; }
+  };
+}
+function netAdd(met) {
+  const m = modal(`<h2>${met ? "Add someone you met" : "Get someone's email from LinkedIn"}</h2><p class="small">${met ? `You met them at <b>${esc(met.title)}</b>. Job Radar starts a short note, and you add what you talked about. ` : ""}Copy the link of their profile page, look up their email on Mailmeteor (free), and paste it below. ${met ? "If they gave you their email, use that one." : "Job Radar then writes them a letter."}</p>
     <label class="field"><span>LinkedIn link</span><input id="laUrl" placeholder="linkedin.com/in/their-name"></label>
     <p><button data-do="netMeteor" data-a="#laUrl">Look up on Mailmeteor ${icon("ext", 13)}</button></p>
     <label class="field"><span>Email you found (optional)</span><input id="laMail" type="email"></label>
@@ -793,7 +867,7 @@ function netAdd() {
   $("#laYes", m).onclick = async () => {
     const b = $("#laYes", m); b.disabled = true; b.textContent = "Looking and writing…";
     try {
-      const r = await post("/api/network/linkedin", { linkedin: $("#laUrl", m).value, name: $("#laName", m).value, company: $("#laCo", m).value, mode: $("#laMode", m).value, email: $("#laMail", m).value });
+      const r = await post("/api/network/linkedin", { linkedin: $("#laUrl", m).value, name: $("#laName", m).value, company: $("#laCo", m).value, mode: $("#laMode", m).value, email: $("#laMail", m).value, event: met ? met.id : null });
       m.remove(); state.netView = r.mode; toast(r.found ? "The letter is ready" : "No email yet. A LinkedIn note is ready", r.found ? "ok" : ""); pageNetwork();
     } catch (e) { toast(e.message, "err"); b.disabled = false; b.textContent = "Write to them"; }
   };
