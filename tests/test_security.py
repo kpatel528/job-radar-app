@@ -199,7 +199,8 @@ def test_job_list_limits_and_literal_search(site):  # noqa: F811
     q = "/api/jobs?tab=all&only_new=false&show_ineligible=true"
     assert [j["title"] for j in c.get(q + "&q=100%25").json()["jobs"]] == ["100% Remote Intern"]
     assert [j["title"] for j in c.get(q + "&q=l_i").json()["jobs"]] == ["SQL_Intern"]
-    a, b = c.get(q + "&limit=2").json(), c.get(q + "&limit=2&offset=2").json()
+    a = c.get(q + "&limit=2").json()
+    b = c.get(f"{q}&limit=2&after={a['jobs'][-1]['id']}").json()
     assert a["more"] and not b["more"] and len({j["id"] for j in a["jobs"] + b["jobs"]}) == 3
 
 

@@ -99,12 +99,9 @@ def decrypt_export(path: Path, passphrase: str, out_zip: Path) -> None:
 
 
 def inventory(s) -> dict:
-    tables = []
-    for t in Base.metadata.sorted_tables:
-        if "user_id" not in t.c:
-            continue
-        n = s.execute(select(func.count()).select_from(t).where(t.c.user_id == tenancy.current())).scalar()
-        tables.append({"table": t.name, "rows": n})
+    mine = [t for t in Base.metadata.sorted_tables if "user_id" in t.c]
+    counts = s.execute(select(*[select(func.count()).select_from(t).where(t.c.user_id == tenancy.current()).scalar_subquery() for t in mine])).one()
+    tables = [{"table": t.name, "rows": n} for t, n in zip(mine, counts, strict=True)]
     def size(p: Path):
         return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
     if runtime.db_storage():

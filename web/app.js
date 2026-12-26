@@ -136,6 +136,7 @@ function toast(msg, kind = "", action = null) {
   }
   t.onmouseenter = t.onfocusin = () => clearTimeout(timer); t.onmouseleave = t.onfocusout = go;
   $("#toasts").appendChild(t); go();
+  return t;
 }
 // ---------------- background tasks ----------------
 // Long actions (tailoring, model comparisons, searches) run as tasks. The page never waits on them: it remembers
@@ -220,8 +221,15 @@ function pickOutcome(outcomes) {
     $("#poYes", m).onclick = () => { const v = $("#poSel", m).value; m.remove(); res(v); };
   });
 }
-const skeleton = () => `<div class="skel" style="height:28px;width:220px;margin-bottom:18px"></div><div class="grid">${'<div class="skel" style="height:86px"></div>'.repeat(4)}</div>
-  <div class="skel" style="height:300px;margin-top:18px"></div>`;
+// While a page loads: grey blocks where its title, tabs, filters and rows or cards will be.
+const bar = (w, h = 12, more = "") => `<div class="skel" style="width:${w};height:${h}px;${more}"></div>`;
+const SKEL = { jobs: "tabs filters jobs", pipeline: "filters strip rows", emails: "tabs rows", network: "tabs rows", documents: "card rows", runs: "cards", today: "grid jobs", insights: "grid cards", studio: "tabs cards", settings: "tabs cards", add: "cards" };
+function skeleton(p) {
+  const row = (i, job) => `<div class="skrow${job ? " job" : ""}">${job ? bar("40px", 40, "border-radius:50%") : ""}<div>${bar(["62%", "48%", "70%"][i % 3], 15)}${bar("38%")}${bar("26%")}</div></div>`, times = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join("");
+  const part = { tabs: () => bar("min(100%, 520px)", 37), filters: () => bar("min(100%, 760px)", 38), strip: () => bar("100%", 66), grid: () => `<div class="grid">${times(4, () => bar("100%", 86))}</div>`,
+    rows: () => `<div class="jlist">${times(6, row)}</div>`, jobs: () => `<div class="jlist">${times(6, (i) => row(i, true))}</div>`, card: () => bar("100%", 92), cards: () => times(3, () => bar("100%", 150)) };
+  return `<div class="skpage" role="status"><span class="sr-only">Loading</span>${bar("190px", 28)}${bar("min(80%, 340px)", 14)}${(SKEL[p] || "cards").split(" ").map((x) => part[x]()).join("")}</div>`;
+}
 const empty = (title, text, actions = "") => `<div class="empty"><b>${title}</b>${text}${actions ? `<div class="actionbar">${actions}</div>` : ""}</div>`;
 const HELP = { today: "today", jobs: "jobs", add: "add", pipeline: "pipeline", emails: "emails", network: "network", studio: "resumes", bank: "facts", documents: "documents", prep: "prep", insights: "insights", runs: "search", settings: "setup" };
 const helpLink = () => (HELP[state.lastPage] ? ` <a class="qlink" href="/guide#${HELP[state.lastPage]}" target="_blank" title="How this page works" aria-label="How this page works, opens the guide">?</a>` : "");
@@ -325,34 +333,48 @@ function bindJobRows(root, reload) {
 async function undoDismiss() {
   const u = state.undo.pop();
   if (!u) return toast("Nothing to undo");
+  if (!(await u.saved)) return; // the dismissal itself failed, so the job is already back
   await post(`/api/jobs/${u.id}/restore`, {});
   toast(`Put back: ${u.title}`, "ok"); refreshCounts(); route(true);
 }
-function dismissed(id, title) {
-  state.undo.push({ id, title });
-  toast(`Dismissed: ${title}`, "", { label: "Undo", run: () => { state.undo = [...state.undo.filter((x) => x.id !== id), { id, title }]; undoDismiss().catch((e) => toast(e.message, "err")); } });
+function dismissed(id, title, saved) {
+  const u = { id, title, saved };
+  state.undo.push(u);
+  return toast(`Dismissed: ${title}`, "", { label: "Undo", run: () => { state.undo = [...state.undo.filter((x) => x.id !== id), u]; undoDismiss().catch((e) => toast(e.message, "err")); } });
 }
+// Save, Dismiss and Put back show at once. If the server says no, the row goes back as it was and a message says so.
 async function quickAct(id, what, row, reload) {
+  const sent = api(`/api/jobs/${id}/${what}`, { method: "POST" }), saved = sent.then(() => true, () => false);
+  const list = row.parentElement, title = $(".t", row)?.textContent || "job";
+  let undo, note;
+  if (what === "dismiss" || what === "restore") {
+    const i = $$("#main .jrow").indexOf(row), before = row.previousElementSibling, n = $(".tabs .on .count"), was = n?.textContent;
+    const group = before?.matches(".jgroup") && !row.nextElementSibling?.matches(".jrow") ? before : null, mark = document.createComment("");
+    (group || row).before(mark);
+    row.remove(); group?.remove();
+    if (n && +was) n.textContent = +was - 1;
+    note = what === "dismiss" ? dismissed(id, title, saved) : toast(`Put back: ${title}`, "ok");
+    const left = $$("#main .jrow");
+    if (left.length && docked() && what === "dismiss") pick(left[Math.min(i, left.length - 1)]);
+    else if (left.length) focusRow(Math.min(i, left.length - 1), false);
+    undo = () => { state.undo = state.undo.filter((x) => x.id !== id); if (group) mark.before(group); mark.before(row); if (n && +was) n.textContent = +n.textContent + 1; };
+  } else {
+    const b = $('[data-act="save"]', row), next = b?.nextSibling, acts = b?.parentElement;
+    b?.remove();
+    $(".m2", row)?.insertAdjacentHTML("beforeend", `<span class="badge b-ok">Saved</span>`);
+    const badge = $(".m2", row)?.lastElementChild;
+    undo = () => { badge?.remove(); if (b) acts.insertBefore(b, next); };
+  }
   try {
-    await api(`/api/jobs/${id}/${what}`, { method: "POST" });
-    if (what === "dismiss" || what === "restore") {
-      const title = $(".t", row)?.textContent || "job", i = $$("#main .jrow").indexOf(row), group = row.previousElementSibling;
-      row.remove();
-      if (group?.matches(".jgroup") && !group.nextElementSibling?.matches(".jrow")) group.remove();
-      if (what === "dismiss") dismissed(id, title); else toast(`Put back: ${title}`, "ok");
-      const n = $(".tabs .on .count"); if (n && +n.textContent) n.textContent = +n.textContent - 1;
-      const left = $$("#main .jrow");
-      if (!left.length) reload && reload();
-      else if (docked() && what === "dismiss") pick(left[Math.min(i, left.length - 1)]);
-      else focusRow(Math.min(i, left.length - 1), false);
-    } else {
-      toast("Saved to your pipeline", "ok");
-      $('[data-act="save"]', row)?.remove();
-      $(".m2", row)?.insertAdjacentHTML("beforeend", `<span class="badge b-ok">Saved</span>`);
-      if (docked() && row.classList.contains("kfocus")) openJob(id);
-    }
+    await sent;
+    if (what === "save") { toast("Saved to your pipeline", "ok"); if (docked() && row.classList.contains("kfocus")) openJob(id); }
+    else if (list.isConnected && !$$("#main .jrow").length) reload?.();
     refreshCounts();
-  } catch (e) { toast(e.message, "err"); }
+  } catch (e) {
+    note?.remove();
+    if (list.isConnected) undo(); else if (what === "dismiss") state.undo = state.undo.filter((x) => x.id !== id);
+    toast(`${{ save: "Couldn't save", dismiss: "Couldn't dismiss", restore: "Couldn't put back" }[what]} “${title}”: ${e instanceof TypeError ? "no connection" : e.message}`, "err");
+  }
 }
 
 // ---------------- Today ----------------
@@ -438,12 +460,14 @@ function noJobs(res) {
 async function pageJobs() {
   saveView();
   const ask = (state.asked = Symbol("jobs"));
-  const params = new URLSearchParams({ tab: state.tab, kind: state.kind, q: state.q, only_new: state.onlyNew, show_ineligible: state.showInelig, posted_days: state.posted || 0, sort: state.sort });
+  const view = [state.tab, state.kind, state.q, state.onlyNew, state.showInelig, state.posted, state.sort].join("|");
+  if (state.jobsView !== view) Object.assign(state, { jobsView: view, jobsShown: 100 }); // a different list starts again from the top
+  const params = new URLSearchParams({ limit: Math.min(500, state.jobsShown), tab: state.tab, kind: state.kind, q: state.q, only_new: state.onlyNew, show_ineligible: state.showInelig, posted_days: state.posted || 0, sort: state.sort });
   const res = await api("/api/jobs?" + params);
   if (state.asked !== ask || state.lastPage !== "jobs") return; // a later choice, or another page, has taken over
-  const typing = document.activeElement?.id === "fQ", keep = $(".jrow.kfocus")?.dataset.id;
+  const typing = document.activeElement?.id === "fQ", keep = $(".jrow.kfocus")?.dataset.id, total = res.counts?.[state.tab] ?? res.jobs.length;
   $("#main").innerHTML = `
-    ${pageHead("Jobs", `${res.jobs.length}${res.more ? "+" : ""} ${res.jobs.length === 1 ? "job" : "jobs"}${res.hidden_ineligible ? `, ${res.hidden_ineligible} you're not eligible for hidden` : ""}`, `<button class="ghost sm keys-btn" data-do="shortcuts">Keyboard shortcuts <span class="kbd">?</span></button>`)}
+    ${pageHead("Jobs", `${total} ${total === 1 ? "job" : "jobs"}${res.hidden_ineligible ? `, ${res.hidden_ineligible} you're not eligible for hidden` : ""}`, `<button class="ghost sm keys-btn" data-do="shortcuts">Keyboard shortcuts <span class="kbd">?</span></button>`)}
     <div class="tabs" role="tablist" aria-label="Kind of job">${TABS.filter(([k]) => k !== "sheet" || res.counts?.sheet || state.tab === k).map(([k, l]) => `<button role="tab" aria-selected="${state.tab === k}" class="${state.tab === k ? "on" : ""}" data-tab="${k}">${l}<span class="count">${res.counts?.[k] ?? ""}</span></button>`).join("")}</div>
     <div class="filters">
       <input id="fQ" type="search" placeholder="Title, company or description" aria-label="Filter jobs" value="${esc(state.q)}">
@@ -454,7 +478,7 @@ async function pageJobs() {
       <label class="check"><input type="checkbox" id="fInel" ${state.showInelig ? "checked" : ""}> Show ineligible</label>
       ${state.q || state.kind || state.posted ? `<button class="ghost sm" data-set="clear">Clear filters</button>` : ""}
     </div>
-    ${jobList(res.jobs, noJobs(res), state.sort === "newest")}`;
+    ${jobList(res.jobs, noJobs(res), state.sort === "newest")}<div class="more" id="more"></div>`;
   const set = (patch) => { Object.assign(state, patch); return pageJobs().catch((e) => toast(e.message, "err")); };
   $$("[data-tab]").forEach((b) => b.addEventListener("click", () => { state.kIdx = -1; closeDrawer(); set({ tab: b.dataset.tab }); }));
   $("#fKind").onchange = (e) => set({ kind: e.target.value });
@@ -471,6 +495,23 @@ async function pageJobs() {
     return set({ [k]: k === "onlyNew" ? !!v : v });
   }));
   bindJobRows($("#main"), pageJobs);
+  const more = (on) => { $("#more").innerHTML = on ? `<button>Show more jobs</button>` : ""; if (on) $("#more button").onclick = nextJobs; };
+  const nextJobs = async (e) => {
+    const b = e.target; b.disabled = true; b.textContent = "Loading…";
+    try {
+      params.set("after", res.jobs.at(-1).id); params.set("limit", 100);
+      const r = await api("/api/jobs?" + params), box = document.createElement("div");
+      if (!b.isConnected) return; // the list was changed meanwhile
+      box.innerHTML = jobList(r.jobs, " ", state.sort === "newest");
+      const seen = new Set($$("#jlist .jgroup").map((h) => h.textContent)), first = $(".jrow", box);
+      $$(".jgroup", box).forEach((h) => seen.has(h.textContent) && h.remove());
+      bindJobRows(box, pageJobs);
+      $("#jlist").append(...($(".jlist", box)?.childNodes || []));
+      res.jobs.push(...r.jobs); state.jobsShown = res.jobs.length;
+      more(r.more); first?.focus({ preventScroll: true });
+    } catch (err) { b.disabled = false; b.textContent = "Show more jobs"; toast(err.message, "err"); }
+  };
+  more(res.more);
   const same = keep && $(`.jrow[data-id="${CSS.escape(keep)}"]`);
   if (same) focusRow($$("#main .jrow").indexOf(same), false);
   else if (docked() && res.jobs.length && !typing && !$("#drawer").classList.contains("open") && !location.hash.includes("/")) pick($("#main .jrow"), false);
@@ -613,9 +654,9 @@ function mailRow(e) {
   </div><div class="when small muted nowrap">${fmtDate(e.at)}</div></div>`;
 }
 const fmtDay = (d) => new Date(`${d}T12:00:00`).toLocaleDateString("en-CA", { month: "short", day: "numeric" });
-async function pageEmails() {
-  const res = await api("/api/emails");
-  state.mail = res.emails;
+async function pageEmails(have) {
+  const res = have || (await api("/api/emails"));
+  state.mailRes = res; state.mail = res.emails;
   const n = (v) => res.emails.filter((e) => mailIn(v, e)).length;
   state.mailView ||= n("todo") ? "todo" : "all";
   const list = res.emails.filter((e) => mailIn(state.mailView, e));
@@ -626,7 +667,7 @@ async function pageEmails() {
     (res.error ? `<div class="banner bad">${icon("mail")}<span class="grow">${esc(res.error)}</span><button data-do="go" data-a="#settings" data-b="keys">Open API keys</button></div>` : "") +
     `<div class="tabs">${MAIL_VIEWS.map(([v, l]) => `<button data-v="${v}" class="${state.mailView === v ? "on" : ""}">${l}<span class="count">${n(v)}</span></button>`).join("")}</div>
      ${list.length ? `<div class="jlist">${list.map(mailRow).join("")}</div>` : empty(...none)}`;
-  $$(".tabs [data-v]").forEach((b) => (b.onclick = () => { state.mailView = b.dataset.v; pageEmails(); }));
+  $$(".tabs [data-v]").forEach((b) => (b.onclick = () => { state.mailView = b.dataset.v; pageEmails(res); }));
   const sync = $("#mailSync");
   if (sync) sync.onclick = async () => {
     sync.disabled = true; sync.textContent = "Reading…";
@@ -635,8 +676,12 @@ async function pageEmails() {
     pageEmails();
   };
 }
-const mailAct = async (id, what, msg) => { await post(`/api/emails/${id}/${what}`); toast(msg, "ok"); refreshCounts(); return pageEmails(); };
-const mailDone = (d) => mailAct(N(d.a), "done", "Done");
+const mailDone = async (d) => { // shows at once; put back if the server says no
+  const e = state.mail.find((x) => x.id === N(d.a)), res = state.mailRes, show = (done) => { e.done = done; if (state.lastPage === "emails" && state.mailRes === res) pageEmails(res); };
+  show(true);
+  try { await post(`/api/emails/${e.id}/done`); toast("Done", "ok"); refreshCounts(); }
+  catch (err) { show(false); toast(`Couldn't mark it done: ${err instanceof TypeError ? "no connection" : err.message}`, "err"); }
+};
 const mailReject = (d) => { const e = state.mail.find((x) => x.id === N(d.a)); return askReject(e.id, e.title, e.company, pageEmails); };
 const pipeReject = (d) => { const a = state.pipe.applications.find((x) => x.id === N(d.a)); return askReject(a.mail.id, a.job.title, a.job.company, pageLoadPipe); };
 function askReject(id, title, company, after) {
@@ -689,8 +734,8 @@ function netDraw() {
       ${v === "events" ? evList(d) : v === "results" ? netResults(d.results) : `${list.length ? `<div class="jlist">${list.map(v === "contacted" ? netSentRow : netRow).join("")}</div>` : v === "contacted" ? empty("Nobody contacted yet", "Send a letter, or copy it and press I sent it.")
         : empty("Nobody new here", !d.left_today ? `You've had ${d.limit} new people today, the daily limit.` : waiting ? "Press Find more, or wait for tomorrow morning." : "No companies left to check. Press Refresh companies.")}
       <p class="small muted netfoot">${waiting ? `${waiting} more companies to check${v === "near" ? " in and around Toronto" : ""}. ` : ""}${d.found_at ? `List refreshed ${ago(d.found_at)}. ` : ""}<button class="sm ghost" data-do="netFind" ${busy ? "disabled" : ""}>Refresh companies</button><br>
-      Company lists: open data from Mississauga, York Region and Brampton, Hacker News hiring posts, and employers in your Job Radar.</p>`}`
-      : `<div class="empty"><b>${busy ? "Finding companies" : "Find companies to write to"}</b>${busy ? "This takes about a minute." : "Job Radar reads the business lists of Mississauga, York Region and Brampton, public hiring posts, and the employers you already have."}
+      Company lists: open data from Mississauga, York Region, Brampton and Durham Region, startups from the University of Toronto and Y Combinator, Wikidata, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, Hacker News hiring posts, and employers in your Job Radar.</p>`}`
+      : `<div class="empty"><b>${busy ? "Finding companies" : "Find companies to write to"}</b>${busy ? "This takes about a minute." : "Job Radar reads the business lists of Mississauga, York Region, Brampton and Durham Region, Toronto startup directories, public hiring posts, and the employers you already have."}
          <div class="actionbar"><button class="primary" data-do="netFind" ${busy ? "disabled" : ""}>Find companies</button><button data-do="netView" data-a="events">See events near you</button></div></div>`);
   const tabs = $("#main .tabs"), on = tabs && $(".on", tabs);
   if (on) tabs.scrollLeft = on.offsetLeft - tabs.offsetLeft - 40; // on a phone the open tab stays in view
@@ -1476,8 +1521,10 @@ async function route(soft = false) {
   $("#side").classList.remove("open");
   $$("#dock a").forEach((a) => { a.toggleAttribute("aria-current", a.dataset.page === p); });
   if (!soft && $("#drawer").classList.contains("docked")) closeDrawer();
-  if (!soft) { $("#main").innerHTML = skeleton(); state.kIdx = -1; }
-  try { await (pages[p] || pageToday)(); }
+  const main = $("#main");
+  main.classList.remove("enter");
+  if (!soft) { main.innerHTML = skeleton(p); state.kIdx = -1; scrollTo(0, 0); }
+  try { await (pages[p] || pageToday)(); if (!soft && state.lastPage === p) main.classList.add("enter"); }
   catch (e) { $("#main").innerHTML = `<div class="banner bad">Couldn't load this page: ${esc(e.message)}</div>`; }
 }
 window.addEventListener("hashchange", () => route());

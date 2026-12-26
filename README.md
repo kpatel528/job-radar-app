@@ -91,7 +91,9 @@ owner's Discord account can use the buttons, and every click is in the audit log
   key, a LinkedIn link you paste is turned into a work email that is published on the web (never a guessed one). Without a key, look the person up by hand on
   [Mailmeteor](https://mailmeteor.com/tools/linkedin-email-finder) and paste the address in. Emails copy as a formatted letter.
   Company lists: [Mississauga](https://data.mississauga.ca) and [Brampton](https://geohub.brampton.ca) open data, York Region ("Contains public sector information
-  made available under The Regional Municipality of York's Open Data Licence"), Hacker News "Who is hiring?", and events licensed under the Open Government Licence – Toronto.
+  made available under The Regional Municipality of York's Open Data Licence"), [Durham Region](https://opendata.durham.ca) open data, the University of Toronto's
+  [venture directory](https://entrepreneurs.utoronto.ca/our-startups/startups-directory/), Y Combinator's directory ([open copy](https://github.com/yc-oss/api)), Wikidata (CC0),
+  © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL), Hacker News "Who is hiring?", and events licensed under the Open Government Licence – Toronto.
 - **Resume Studio**: a content bank set up from your finished .tex (upload it). Older resumes become candidates that you approve or
   reject. Tailoring uses approved bullets only. AI rewrites must pass a claim checker and your approval. The output uses your own LaTeX
   template and is checked: one page, fill, text layer and your check_resume.py. Then you review a diff, and the version is frozen.

@@ -32,19 +32,14 @@ def estimate(model: str, tokens_in: int, tokens_out: int) -> float:
     return tokens_in / 1e6 * pi + tokens_out / 1e6 * po
 
 
-def _sum(s, since: datetime, category: str | None = None) -> float:
-    q = select(func.coalesce(func.sum(BudgetEntry.amount), 0.0)).where(BudgetEntry.at >= since)
-    if category:
-        q = q.where(BudgetEntry.category == category)
-    return float(s.execute(q).scalar_one())
-
-
 def spent(s) -> dict:
     now = datetime.now(TZ)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
-    return {"month_total": _sum(s, month_start), "month_ai": _sum(s, month_start, "ai"),
-            "month_data": _sum(s, month_start, "data"), "today": _sum(s, day_start)}
+    total = func.sum(BudgetEntry.amount)
+    row = s.execute(select(total, total.filter(BudgetEntry.category == "ai"), total.filter(BudgetEntry.category == "data"),
+                           total.filter(BudgetEntry.at >= day_start)).where(BudgetEntry.at >= month_start)).one()
+    return dict(zip(("month_total", "month_ai", "month_data", "today"), (float(v or 0) for v in row), strict=True))
 
 
 def check(s, settings: dict, category: str, est: float, confirmed: bool = False) -> None:

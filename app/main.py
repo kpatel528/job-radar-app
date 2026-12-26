@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import mimetypes
 import re
 import threading
 from datetime import datetime, timedelta, timezone
@@ -229,9 +230,12 @@ def task_status(task_id: str):
 def runs():
     with db.session_scope() as s:
         rs = s.execute(select(Run).order_by(Run.id.desc()).limit(20)).scalars().all()
+        parts: dict[int, list] = {}
+        for x in s.execute(select(SourceRun).where(SourceRun.run_id.in_([r.id for r in rs])).order_by(SourceRun.id)).scalars():
+            parts.setdefault(x.run_id, []).append(x)
         out = []
         for r in rs:
-            srs = s.execute(select(SourceRun).where(SourceRun.run_id == r.id)).scalars().all()
+            srs = parts.get(r.id, [])
             out.append({"id": r.id, "kind": r.kind, "status": r.status, "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at),
                         "stats": r.stats, "sources": [{"source": x.source_key, "status": x.status, "seen": x.items_seen,
                                                        "new": x.items_new, "error": x.error} for x in srs]})
@@ -244,7 +248,7 @@ JOB_TABS = ("top", "A", "B", "C", "linkedin", "sheet", "INTL", "all", "dismissed
 
 @app.get("/api/jobs")
 def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new: bool = True, show_ineligible: bool = False,
-         limit: int = Query(300, ge=1, le=500), offset: int = Query(0, ge=0, le=100_000), posted_days: int = Query(0, ge=0, le=3650), sort: str = "best"):
+         limit: int = Query(300, ge=1, le=500), after: int = Query(0, ge=0), posted_days: int = Query(0, ge=0, le=3650), sort: str = "best"):
     with db.session_scope() as s:
         cut = get_settings(s)["cutoffs"]
         latest = s.execute(select(func.max(Job.top_pick_run_id))).scalar()
@@ -281,8 +285,25 @@ def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new
                              Job.company_id.in_(select(Company.id).where(Company.name.ilike(like, escape="\\")))))
             return w
 
+        def beyond(c: Job):
+            """Everything that sorts after job `c`. The database starts there instead of counting past the earlier rows, and
+            dismissing a job in between can't make the next page skip one."""
+            keys = [Job.posted_at, Job.id] if sort == "newest" else [Job.relevance, Job.first_seen_at, Job.id]
+            rule = None
+            for col in reversed(keys):
+                v = getattr(c, col.key)
+                low, same = (false(), col.is_(None)) if v is None else (or_(col < v, col.is_(None)), col == v)  # empty values come last
+                rule = low if rule is None else or_(low, and_(same, rule))
+            return rule
+
+        where = scope(tab, show_ineligible)
+        if after:
+            c = s.get(Job, after)
+            if not c:
+                raise HTTPException(404, "This list has changed. Reload the page.")
+            where = [*where, beyond(c)]
         by = [Job.posted_at.desc().nulls_last()] if sort == "newest" else [Job.relevance.desc().nulls_last(), Job.first_seen_at.desc()]
-        rows = s.execute(select(Job).where(*scope(tab, show_ineligible)).order_by(*by, Job.id.desc()).limit(limit + 1).offset(offset)).scalars().all()
+        rows = s.execute(select(Job).where(*where).order_by(*by, Job.id.desc()).limit(limit + 1)).scalars().all()
         more, rows = len(rows) > limit, rows[:limit]
         tallies = [func.count().filter(and_(*scope(t, show_ineligible))) for t in JOB_TABS]
         *counts, wide = s.execute(select(*tallies, func.count().filter(and_(*scope(tab, True)))).select_from(Job)).one()
@@ -721,18 +742,21 @@ def insights():
 def calendar_events():
     with db.session_scope() as s:
         ev = []
-        for a in s.execute(select(Application).where(Application.archived.is_(False))).scalars():
+        apps = {a.id: a for a in s.execute(select(Application)).scalars()}
+        for a in apps.values():
+            if a.archived:
+                continue
             dl = a.deadline or a.job.deadline
             if dl and a.stage in ("Saved", "Preparing", "Ready to apply"):
                 ev.append({"date": str(dl)[:10], "kind": "deadline", "label": f"Deadline: {a.job.title} — {a.job.company.name}", "app_id": a.id})
             if a.applied_at:
                 ev.append({"date": _u(a.applied_at).astimezone(TZ).date().isoformat(), "kind": "applied", "label": f"Applied: {a.job.company.name}", "app_id": a.id})
         for i in s.execute(select(Interview)).scalars():
-            a = s.get(Application, i.application_id)
+            a = apps[i.application_id]
             ev.append({"date": _u(i.at).astimezone(TZ).date().isoformat(), "time": _u(i.at).astimezone(TZ).strftime("%H:%M"), "kind": "interview",
                        "label": f"{i.round}: {a.job.company.name}", "app_id": a.id})
         for t in s.execute(select(Assessment).where(Assessment.due_at.is_not(None))).scalars():
-            a = s.get(Application, t.application_id)
+            a = apps[t.application_id]
             ev.append({"date": _u(t.due_at).astimezone(TZ).date().isoformat(), "kind": "assessment", "label": f"{t.kind}: {a.job.company.name}", "app_id": a.id, "done": t.done})
         return sorted(ev, key=lambda e: (e["date"], e.get("time", "")))
 
@@ -923,14 +947,14 @@ def finalize(doc_id: int, body: FinalizeIn):
 
 
 @app.get("/api/documents")
-def list_documents(application_id: int | None = None, library: bool = False):
+def list_documents(application_id: int | None = None, library: bool = False, limit: int = Query(500, ge=1, le=500)):
     with db.session_scope() as s:
         q = select(Document).order_by(Document.id.desc())
         if library:
             q = q.where(Document.application_id.is_(None))
         elif application_id:
             q = q.where(Document.application_id == application_id)
-        return [doc_out(d) for d in s.execute(q).scalars()]
+        return [doc_out(d) for d in s.execute(q.limit(limit)).scalars()]
 
 
 @app.post("/api/documents/upload")
@@ -1085,6 +1109,9 @@ def delete_everything(body: ConfirmIn):
 def data_inventory():
     with db.session_scope() as s:
         return ops.inventory(s)
+
+
+mimetypes.add_type("image/webp", ".webp")  # Python before 3.13 doesn't know it, and the browser is told not to guess
 
 
 class CachedStatic(StaticFiles):

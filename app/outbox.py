@@ -89,11 +89,11 @@ def follow_up(c: Contact, company: str) -> dict:
     """The wording of the next follow-up: short, says nothing new about you, and easy to say no to."""
     first = (network.who(c)["name"].split() or [""])[0]
     when, first_mail = mail._utc(c.contacted_at).astimezone(TZ), network.draft(c, company)
-    meet = "coffee" in first_mail["email"].lower()  # ask again only for what the first letter asked
+    meet, call = "coffee" in first_mail["email"].lower(), bool(re.search(r"15[- ]minute", first_mail["email"]))  # ask again only for what the first letter asked
     if (c.follow_ups or 0) == 0:
-        ask = "I'd still be glad to meet for 15 minutes near your office whenever suits you." if meet else "Mine was a short question, and a two-line answer would be plenty."
+        ask = "I'd still be glad to meet for 15 minutes near your office whenever suits you." if meet else "I'd still be glad to talk for 15 minutes whenever suits you." if call else "Mine was a short question, and a two-line answer would be plenty."
         body = f"I wrote to you on {when:%B} {when.day} and wanted to check that it reached you.\n\n{ask} If someone else is the better person to ask, a name would help me a lot."
-        note = f"I wrote to you on {when:%B} {when.day}. {'Would you still have 15 minutes for a coffee?' if meet else 'A two-line answer would be plenty.'} If someone else is better to ask, a name would help."
+        note = f"I wrote to you on {when:%B} {when.day}. {'Would you still have 15 minutes for a coffee?' if meet else 'Would you still have 15 minutes for a call?' if call else 'A two-line answer would be plenty.'} If someone else is better to ask, a name would help."
     else:
         body = "This is my last note, so I won't take more of your time.\n\nIf it is ever useful to talk, you have my details here. Thank you for reading."
         note = "This is my last note, so I won't take more of your time. If it is ever useful to talk, I'd be glad to. Thank you for reading."

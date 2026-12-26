@@ -113,12 +113,17 @@ def test_find_companies_merges_and_ranks(monkeypatch):
         s.add(Application(job_id=j.id, stage="Applied", applied_at=datetime.now(timezone.utc) - timedelta(days=2)))
     big = {"name": "Oldco", "mode": "near", "town": "Aurora", "website": "https://oldco.test/", "what": "", "size": "500+", "source": "x", "source_url": "u", "at": (44, -79.4)}
     monkeypatch.setattr(network, "_directory", lambda d: [{**big, "name": "FERNWAY", "size": "5-9", "website": "https://fernway.test/", "what": "Software"}, big])
+    for name in ("_uoft", "_osm", "_wikidata"):
+        monkeypatch.setattr(network, name, lambda: [])
+    monkeypatch.setattr(network, "_yc", lambda: [{"name": "Tidewell", "mode": "near", "town": "Toronto", "website": "https://tidewell.test/", "what": "Software", "size": None, "source": "Y Combinator directory",
+                                                  "source_url": "u", "at": (43.65, -79.38), "startup": "Y Combinator startup", "fresh": True}])
     monkeypatch.setattr(network, "_hacker_news", lambda: (_ for _ in ()).throw(RuntimeError("down")))
     r = network.find_companies()
-    assert r["new"] == 2 and list(r["errors"]) == ["Hacker News: Who is hiring?"]
+    assert r["new"] == 3 and list(r["errors"]) == ["Hacker News: Who is hiring?"]
     assert network.find_companies()["new"] == 0
     with db.session_scope() as s:
-        a, b = s.execute(select(Lead).order_by(Lead.score.desc())).scalars()
+        a, t, b = s.execute(select(Lead).order_by(Lead.score.desc())).scalars()
+        assert t.name == "Tidewell" and "Y Combinator startup" in t.reasons
         assert a.name == "Fernway Inc." and a.website == "https://fernway.test/" and a.score > b.score
         assert a.reasons[0].startswith("You applied") and a.reasons[1] == "Hiring now: Data Intern"
 
@@ -337,3 +342,71 @@ def test_someone_with_a_name_comes_before_an_inbox(web, monkeypatch):
     network.prepare({"near": 1}, NOW)
     assert [c["kind"] for c in contacts() if c["picked"]] == ["person"]
     assert network.prepare({"near": 1}, NOW)["added"] == 1  # the inbox was kept, and isn't read again
+
+
+def test_the_lists_that_cover_toronto(monkeypatch):
+    answers = {
+        "categories": [{"id": 7, "name": "Software"}, {"id": 8, "name": "Fashion"}],
+        "startup": [{"title": {"rendered": "Tidewell"}, "date": f"{datetime.now().year}-01-05T00:00:00", "link": "https://uni.test/tidewell",
+                     "content": {"rendered": '<a href="https://entrepreneurs.utoronto.ca/startup/">x</a><p>Mira Solberg is the founder of Tidewell, a booking platform for clinics.</p><a href="https://tidewell.test/a">Website</a>'}},
+                    {"title": {"rendered": "Nosite"}, "date": "2021-01-05T00:00:00", "link": "u", "content": {"rendered": "<p>A company with no website at all, sadly.</p>"}}],
+        "all.json": [{"name": "Kestrel", "all_locations": "Toronto, ON, Canada; Remote", "website": "https://kestrel.test", "status": "Active", "one_liner": "Maps", "team_size": 6, "isHiring": True, "url": "u"},
+                     {"name": "Gone", "all_locations": "Toronto, ON, Canada", "website": "https://gone.test", "status": "Inactive"},
+                     {"name": "Far", "all_locations": "Boston, MA, USA", "website": "https://far.test", "status": "Active"}],
+        "sparql": {"results": {"bindings": [{"c": {"value": "http://wd.test/Q1"}, "cLabel": {"value": "Lowtide"}, "site": {"value": "https://lowtide.test/"}, "hq": {"value": "http://wd.test/Q44016"}},
+                                            {"c": {"value": "http://wd.test/Q2"}, "cLabel": {"value": "Q2"}, "site": {"value": "https://noname.test/"}, "hq": {"value": "http://wd.test/Q172"}}]}}}
+    monkeypatch.setattr(network, "_get_json", lambda url, params=None, timeout=0: answers[url.rsplit("/", 1)[1]] if (params or {}).get("page", 1) == 1 else [])
+    [u] = network._uoft()
+    assert (u["name"], u["website"], u["town"], u["fresh"]) == ("Tidewell", "https://tidewell.test/", None, True) and "Mira" not in u["what"]
+    [y] = network._yc()
+    assert (y["name"], y["town"], y["size"], y["startup"]) == ("Kestrel", "Toronto", "6", "Y Combinator startup, hiring now")
+    [w] = network._wikidata()
+    assert (w["name"], w["town"]) == ("Lowtide", "Markham")
+
+
+def test_openstreetmap_keeps_software_offices_here(monkeypatch):
+    def tag(name, office="company", lat=43.856, **kw):
+        return {"type": "node", "id": 1, "lat": lat, "lon": -79.337, "tags": {"name": name, "office": office, "website": "https://a.test", **kw}}
+
+    class R:
+        def raise_for_status(self): ...
+        def json(self):
+            return {"elements": [tag("Lowtide", "it"), tag("Lowtide Farms"), tag("Pine", description="Scheduling software"), tag("Away", "it", lat=44.09 + 1)]}
+    monkeypatch.setattr(network.httpx, "post", lambda *a, **k: R())
+    assert [(x["name"], x["town"]) for x in network._osm()] == [("Lowtide", "Markham"), ("Pine", "Markham")]
+
+
+def test_their_website_feeds_the_letter_but_no_names_do(web, monkeypatch, client):
+    pages, _ = web
+    pages["/"] = (200, HOME.replace("<a href=\"/our-team\">", "<p>Fernway fills cancelled appointments from a waiting list within minutes.</p><p>Mira Solberg started Fernway after ten years at a clinic front desk.</p>"
+                                    "<p>We use cookies to improve your experience on this website.</p><p>12 Test Road, Markham, ON L3R 0A1</p><a href=\"/our-team\">"))
+    asked = ai(monkeypatch)
+    i = lead(what="Software")
+    with db.session_scope() as s:
+        s.get(Lead, i).town = None
+    network.prepare({"near": 1}, NOW)
+    assert "waiting list within minutes" in asked[0] and "front desk" not in asked[0] and "cookies" not in asked[0] and '"place": "Markham"' in asked[0]
+    p = client.get("/api/network").json()["people"][0]
+    assert p["about"] == "Software" and p["town"] == "Markham"
+
+
+@pytest.mark.parametrize("email,why", [("Hi [name],\n\nI'm a student. " + "word " * 90, "opening with the student"), ("Hi [name],\n\nYour tool caught my eye. " + "word " * 90, "stock phrase"),
+                                       ("Hi [name],\n\nClinics run on time. " + "word " * 20, "too thin"), ("Hi [name],\n\nClinics run on time. " + "word " * 90, "")])
+def test_dull_drafts_are_named(email, why):
+    found = "; ".join(network.dull({"email": email, "linkedin": "Hi"}))
+    assert why in found if why else not found
+
+
+def test_a_dull_draft_is_kept_when_the_second_try_is_worse(web, monkeypatch):
+    asked, call = ai(monkeypatch), network.ai_models.call
+    answers = iter([GOOD, GOOD + " I could build a demo for you."])
+
+    def twice(*a):
+        data, *rest = call(*a)
+        text = next(answers)
+        return {"messages": [{**m, "email": text} for m in data["messages"]]}, *rest
+    monkeypatch.setattr(network.ai_models, "call", twice)
+    lead()
+    network.prepare({"near": 1}, NOW)
+    m = contacts()[0]["message"]
+    assert len(asked) == 2 and not m.get("plain") and "demo" not in m["email"]

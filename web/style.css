@@ -225,6 +225,12 @@ td input, td select { padding: 4px 8px; }
 .empty .actionbar { justify-content: center; margin-top: 14px; }
 .skel { background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: sk 1.2s infinite; border-radius: 8px; }
 @keyframes sk { to { background-position: -200% 0; } }
+.skpage { display: grid; gap: 14px; } .skpage > .skel:nth-child(2) { margin-bottom: -4px; }
+.skrow { display: grid; gap: 14px; padding: 13px 16px; border-bottom: 1px solid var(--line); } .skrow:last-child { border-bottom: 0; }
+.skrow.job { grid-template-columns: 40px minmax(0, 1fr); } .skrow > div:last-child { display: grid; gap: 8px; }
+/* a page fades in when you switch to it; the reduced-motion rule below turns this off */
+#main.enter { animation: enter .16s ease-out; } @keyframes enter { from { opacity: 0; } }
+.more { display: grid; place-items: center; } .more button { margin-top: 14px; }
 
 /* setup checklist */
 .steps { counter-reset: st; display: flex; flex-direction: column; gap: 2px; }

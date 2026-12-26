@@ -19,7 +19,8 @@ def _u(d):
 
 
 def _add(s, key, app_id, kind, due, msg, ping=False, ignore_quiet=False, needs_confirm=False):
-    if s.execute(select(Reminder.id).where(Reminder.dedup_key == key)).first():
+    have = s.info.get("reminder_keys")  # filled by generate(), so a long list of applications isn't one query each
+    if key in have if have is not None else s.execute(select(Reminder.id).where(Reminder.dedup_key == key)).first():
         return
     try:
         with s.begin_nested():
@@ -28,6 +29,8 @@ def _add(s, key, app_id, kind, due, msg, ping=False, ignore_quiet=False, needs_c
             s.flush()
     except IntegrityError:
         pass
+    if have is not None:
+        have.add(key)
 
 
 def _deadline_dt(d: str | None):
@@ -41,10 +44,19 @@ def _deadline_dt(d: str | None):
 
 
 def generate(s, settings, now: datetime | None = None) -> int:
+    s.info["reminder_keys"] = set(s.execute(select(Reminder.dedup_key)).scalars())
+    try:
+        return _generate(s, settings, now)
+    finally:
+        s.info.pop("reminder_keys", None)
+
+
+def _generate(s, settings, now: datetime | None) -> int:
     now = now or datetime.now(timezone.utc)
     r = settings["reminders"]
     before = s.execute(select(Reminder.id)).all()
-    for a in s.execute(select(Application).where(Application.archived.is_(False))).scalars():
+    apps = {a.id: a for a in s.execute(select(Application).where(Application.archived.is_(False))).scalars()}
+    for a in apps.values():
         j = a.job
         label = f"{j.title} — {j.company.name}"
         link = f"\n<{j.apply_url}>" if j.apply_url else ""
@@ -71,8 +83,8 @@ def generate(s, settings, now: datetime | None = None) -> int:
                      f"🤷 No response for {r['no_response_days']} days: **{label}**. Close it as 'No response'? (confirm in the app)",
                      needs_confirm=True)
     for i in s.execute(select(Interview)).scalars():
-        a = s.get(Application, i.application_id)
-        if not a or a.archived:
+        a = apps.get(i.application_id)
+        if not a:  # archived
             continue
         label = f"{a.job.title} — {a.job.company.name}"
         at = _u(i.at)
@@ -90,8 +102,8 @@ def generate(s, settings, now: datetime | None = None) -> int:
             _add(s, f"thanks:{i.id}:{at:%Y%m%d}", a.id, "thank_you", max(evening, at + timedelta(hours=1)),
                  f"🙏 Send a thank-you note after today's interview with {a.job.company.name}.")
     for t in s.execute(select(Assessment).where(Assessment.done.is_(False), Assessment.due_at.is_not(None))).scalars():
-        a = s.get(Application, t.application_id)
-        if not a or a.archived:
+        a = apps.get(t.application_id)
+        if not a:
             continue
         due_at = _u(t.due_at)
         for d in r["assessment_days_before"]:

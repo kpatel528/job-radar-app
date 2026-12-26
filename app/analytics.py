@@ -61,10 +61,11 @@ def compute(s) -> dict:
         if a.first_response_at:
             ttr.append((_u(a.first_response_at) - _u(a.applied_at)).days)
     versions = defaultdict(lambda: {"uses": 0, "responses": 0})
+    used = {a.resume_version_id for a in applied if a.resume_version_id}
+    labels = {i: (meta or {}).get("base_label", name) for i, name, meta in s.execute(select(Document.id, Document.name, Document.meta).where(Document.id.in_(used)))}
     for a in applied:
         if a.resume_version_id:
-            d = s.get(Document, a.resume_version_id)
-            key = (d.meta or {}).get("base_label", d.name) if d else str(a.resume_version_id)
+            key = labels.get(a.resume_version_id, str(a.resume_version_id))
             versions[key]["uses"] += 1
             versions[key]["responses"] += int(responded(a))
     vcomp = [{"version": k, **v, "rate": rate(v["responses"], v["uses"]),

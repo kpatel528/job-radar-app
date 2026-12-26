@@ -84,12 +84,14 @@ def tailor_history():
     with db.session_scope() as s:
         docs = s.execute(select(Document).where(Document.kind == "resume_tex").order_by(Document.id.desc()).limit(200)).scalars().all()
         replaced = {d.meta.get("previous") for d in docs if d.meta and d.meta.get("previous")}
+        ids = {d.application_id for d in docs if d.application_id}
+        apps = {a.id: a for a in s.execute(select(Application.id, Application.stage, Application.applied_at).where(Application.id.in_(ids)))}
         out = []
         for d in docs:
             if d.id in replaced:
                 continue
             m = d.meta or {}
-            a = s.get(Application, d.application_id) if d.application_id else None
+            a = apps.get(d.application_id)
             out.append({"tex_doc_id": d.id, "company": m.get("company", ""), "title": m.get("title", ""), "created": m.get("created") or d.created_at.isoformat(),
                         "pages": (m.get("checks") or {}).get("pages"), "compiled": (m.get("checks") or {}).get("compiled", False),
                         "status": d.status, "application_id": d.application_id, "stage": a.stage if a else None,
