@@ -37,6 +37,7 @@ from . import (
     reminders,
     routes_extra,
     routes_mail,
+    routes_network,
     routes_studio,
     runtime,
     scheduler,
@@ -81,6 +82,7 @@ app.include_router(routes_studio.router)
 app.include_router(autopilot.router)
 app.include_router(observability.router)
 app.include_router(routes_mail.router)
+app.include_router(routes_network.router)
 
 
 @app.on_event("startup")

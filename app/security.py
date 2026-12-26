@@ -121,7 +121,7 @@ def prune(s) -> None:
 # Costly actions, per account: (path start, or path end when it starts with *), uses, seconds
 COSTLY = [("/api/tailor", 40, 600), ("/api/ext/resume", 60, 600), ("/api/assist/", 40, 600), ("/api/bakeoff/run", 5, 600), ("/api/run", 10, 600),
           ("/api/liveness/run", 10, 600), ("*/tailor", 40, 600), ("*/cover-letter", 30, 600), ("/api/export", 10, 600), ("/api/rescore", 20, 600),
-          ("/api/ext/resolve", 200, 600), ("/api/ext/sync-sheets", 30, 600), ("/api/emails/sync", 10, 600), ("/api/prefs", 30, 600), ("/api/secrets/", 60, 600),
+          ("/api/ext/resolve", 200, 600), ("/api/ext/sync-sheets", 30, 600), ("/api/emails/sync", 10, 600), ("/api/network/companies", 6, 600), ("/api/network/people", 10, 600), ("*/hunter", 20, 600), ("/api/network/linkedin", 20, 600), ("/api/prefs", 30, 600), ("/api/secrets/", 60, 600),
           ("/api/bank/upload", 30, 600), ("/api/documents/upload", 60, 600)]
 
 

@@ -164,6 +164,17 @@ label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13
 .mrow .acts { margin-top: 10px; }
 @media (max-width: 640px) { .mrow { grid-template-columns: minmax(0, 1fr); gap: 4px; } .mrow .when { order: -1; } }
 
+/* ---------- network ---------- */
+.netgoal { margin: 0 0 14px; } .netfoot { margin-top: 14px; }
+.nrow { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 28px; padding: 20px; border-bottom: 1px solid var(--line); } .nrow:last-child { border-bottom: 0; }
+.nwho .t { font-weight: 600; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; } .nwho p { margin: 10px 0 0; overflow-wrap: anywhere; }
+.nwhy { margin: 10px 0 0; padding-left: 18px; } .nwhy li { margin: 2px 0; }
+.nbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; } .nbar .tabs { margin: 0; }
+.nfind { display: flex; gap: 8px; margin-top: 8px; } .nfind input { flex: 1; min-width: 0; }
+.nletter { color-scheme: light; } .nletter tr:hover { background: transparent; }
+.ndraft input { width: 100%; font-weight: 600; margin-bottom: 8px; } .ndraft textarea { min-height: 290px; line-height: 1.55; } .ndraft textarea.short { min-height: 130px; }
+@media (max-width: 860px) { .nrow { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px; } }
+
 /* ---------- tables ---------- */
 table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; box-shadow: var(--shadow-1); }
 th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }

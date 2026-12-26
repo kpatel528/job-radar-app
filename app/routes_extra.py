@@ -328,7 +328,7 @@ def owner_only() -> None:
 
 
 # ---------------- API keys (input boxes) ----------------
-ESSENTIAL_KEYS = ("anthropic_api_key", "theirstack_api_key", "discord_webhook", "gmail_address", "gmail_app_password")
+ESSENTIAL_KEYS = ("anthropic_api_key", "theirstack_api_key", "discord_webhook", "gmail_address", "gmail_app_password", "hunter_api_key")
 
 
 @router.get("/api/secrets")
@@ -390,6 +390,8 @@ def test_secret(name: str):
             r = httpx.get("https://api.openai.com/v1/models", headers={"Authorization": f"Bearer {v}"}, timeout=15)
         elif name == "gemini_api_key":
             r = httpx.get("https://generativelanguage.googleapis.com/v1beta/models", headers={"x-goog-api-key": v}, timeout=15)
+        elif name == "hunter_api_key":
+            r = httpx.get("https://api.hunter.io/v2/account", headers={"X-API-KEY": v}, timeout=15)
         elif name == "github_token":
             r = httpx.get("https://api.github.com/user", headers={"Authorization": f"Bearer {v}"}, timeout=15)
         elif name == "discord_bot_token":

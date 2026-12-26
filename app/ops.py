@@ -118,7 +118,7 @@ def inventory(s) -> dict:
                 {"what": "Profile", "where": "database, blob PROFILE.yaml", "bytes": storage.size("PROFILE.yaml"), "sensitive": "yes (permit dates)"},
                 {"what": "API keys", "where": "database, encrypted with JR_MASTER_KEY (set in Vercel env)", "bytes": None, "sensitive": "yes"},
             ],
-            "sent_to_ai": "Job descriptions, content-bank facts, public profile skills. Never: transcript, permit dates, contacts.",
+            "sent_to_ai": "Job descriptions, content-bank facts, public profile skills, public company descriptions (Network). Never: transcript, permit dates, contacts' names or addresses. When you ask for an email on the Network page, that person's LinkedIn link, name and company go to Hunter.",
             "filevault": "n/a (hosted)" if runtime.CLOUD else _filevault(),
         }
     return {
@@ -131,7 +131,7 @@ def inventory(s) -> dict:
             {"what": "API keys + encryption key", "where": "macOS Keychain, service 'job-radar'", "bytes": None, "sensitive": "yes"},
             {"what": "Exports", "where": str(EXPORT_DIR), "bytes": size(EXPORT_DIR), "sensitive": "passphrase-encrypted"},
         ],
-        "sent_to_ai": "Job descriptions, content-bank facts, public profile skills. Never: transcript, permit dates, contacts.",
+        "sent_to_ai": "Job descriptions, content-bank facts, public profile skills, public company descriptions (Network). Never: transcript, permit dates, contacts' names or addresses. When you ask for an email on the Network page, that person's LinkedIn link, name and company go to Hunter.",
         "filevault": _filevault(),
     }
 

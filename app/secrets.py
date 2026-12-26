@@ -42,6 +42,10 @@ CATALOG: dict[str, dict] = {
                            "help": "Lets Job Radar read job emails every morning. Google gives you 16 letters to paste here (it needs 2-Step Verification). "
                                    "An app password can open the whole mailbox; Job Radar opens it read-only. Delete it at Google at any time to cut the access.",
                            "link": "https://myaccount.google.com/apppasswords", "placeholder": "16 letters"},
+    "hunter_api_key": {"label": "Hunter key", "group": "Networking",
+                       "help": "Finds a work email from a LinkedIn link you paste, or by name and company. The free plan has 50 lookups a month; "
+                               "one is used only when an address is found.",
+                       "link": "https://hunter.io/api-keys", "placeholder": "40 letters and numbers"},
     "discord_bot_token": {"label": "Discord bot token", "group": "Discord bot",
                           "help": "Developer Portal → your app → Bot → Reset Token. Needed for Save/Dismiss buttons.",
                           "link": "https://discord.com/developers/applications", "placeholder": "MTE…"},

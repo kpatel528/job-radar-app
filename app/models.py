@@ -270,6 +270,49 @@ class JobEmail(Base):
     done: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class Lead(Base):
+    """A company worth writing to (app/network.py)."""
+    __tablename__ = "leads"
+    __table_args__ = (UniqueConstraint("user_id", "norm_name", name="uq_leads_user_norm_name"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, default=1)
+    norm_name: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    mode: Mapped[str] = mapped_column(String, default="near")  # near|remote
+    town: Mapped[str | None] = mapped_column(String, nullable=True)
+    website: Mapped[str | None] = mapped_column(String, nullable=True)
+    size: Mapped[str | None] = mapped_column(String, nullable=True)
+    what: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hiring: Mapped[str | None] = mapped_column(String, nullable=True)
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    score: Mapped[int] = mapped_column(Integer, default=0)
+    reasons: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String, default="new")  # new|picked|skipped|no
+    note: Mapped[str | None] = mapped_column(String, nullable=True)
+    refuses: Mapped[bool] = mapped_column(Boolean, default=False)  # the site says no unsolicited messages
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Contact(Base):
+    """Someone at a company in `leads`. The name and address are encrypted; the draft says [name]."""
+    __tablename__ = "contacts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, default=1)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id", ondelete="CASCADE"))
+    mode: Mapped[str] = mapped_column(String, default="near")
+    kind: Mapped[str] = mapped_column(String, default="person")  # person|inbox|search
+    role: Mapped[str | None] = mapped_column(String, nullable=True)
+    who_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String, nullable=True)  # the page that names them
+    found_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    status: Mapped[str] = mapped_column(String, default="new")  # new|sent|replied|no|skipped
+    picked_on: Mapped[str | None] = mapped_column(String, nullable=True)  # YYYY-MM-DD, the day it was shown
+    contacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    channel: Mapped[str | None] = mapped_column(String, nullable=True)  # email|linkedin
+    message: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
 class Reminder(Base):
     __tablename__ = "reminders"
     __table_args__ = (UniqueConstraint("user_id", "dedup_key", name="uq_reminders_user_dedup_key"),)
@@ -414,4 +457,7 @@ Index("ix_notifications_user_sent", Notification.user_id, Notification.sent_at)
 Index("ix_reminders_user_due", Reminder.user_id, Reminder.done, Reminder.due_at)
 Index("ix_tasks_user_started", Task.user_id, Task.started_at)
 Index("ix_bank_candidates_user_status", BankCandidate.user_id, BankCandidate.status)
+Index("ix_leads_user_mode_status", Lead.user_id, Lead.mode, Lead.status, Lead.score)
+Index("ix_contacts_lead", Contact.lead_id)
+Index("ix_contacts_user_picked", Contact.user_id, Contact.picked_on)
 Index("ix_ai_outputs_user_kind", AIOutput.user_id, AIOutput.kind, AIOutput.id)

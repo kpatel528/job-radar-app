@@ -154,6 +154,13 @@ def _tick_one(now: datetime | None = None, run_searches: bool = True) -> dict:
         emails = emails_due(now)
         if emails:
             out["emails"] = {"status": emails["status"], "new": emails.get("new")}
+        from . import network
+        try:
+            people = network.morning(now)
+        except Exception as e:  # noqa: BLE001 - never stops the reminders below
+            people = {"error": type(e).__name__}
+        if people:
+            out["network"] = people
     with db.session_scope() as s:
         settings = get_settings(s)
         row, marks = _marks(s)

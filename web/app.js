@@ -48,6 +48,7 @@ const ICONS = {
   check: '<path d="m5 12 5 5 9-10"/>',
   bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3M15 8l2 2"/>',
 };
 const icon = (n, size = 17) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ""}</svg>`;
@@ -61,6 +62,18 @@ const DO = {
   mailReject: (d) => mailReject(d),
   pipeReject: (d) => pipeReject(d),
   mailLink: (d) => mailLink(d),
+  netFind: () => netFind(),
+  netMore: (d) => netMore(d.a),
+  netView: (d) => { state.netView = d.a; return netDraw(); },
+  netKind: (d) => { netPerson(d.a).show = d.b; return netDraw(); },
+  netCopy: (d) => netCopy(N(d.a), d.b),
+  netStatus: (d) => netStatus(N(d.a), d.b),
+  netHunter: (d, el) => netHunter(N(d.a), el),
+  netAddress: () => netAddress(),
+  netAdd: () => netAdd(),
+  netMeteor: (d) => netMeteor(d.a),
+  netEmail: (d) => netEmail(N(d.a), d.b === "remove"),
+  netEdit: (d) => { const p = netPerson(d.a); p.edit = !p.edit; return netDraw(); },
   runNow: () => runNow(),
   shortcuts: () => shortcuts(),
   openApp: (d) => openApp(N(d.a)),
@@ -624,6 +637,180 @@ const mailLink = (d) => {
   };
 };
 
+// ---------------- Network ----------------
+const NET_VIEWS = [["near", "Near me"], ["remote", "Remote"], ["contacted", "Contacted"]];
+const NET_GOAL = {
+  near: "Goal: meet in person. Ask for 15 minutes near their office and offer one small piece of work.",
+  remote: "Goal: advice or a referral, not a meeting. Ask one question they can answer in two lines.",
+  contacted: "Follow up once after about five days, at most twice. After a no, that person never comes back to your list.",
+};
+const netPerson = (id) => state.net.people.find((p) => p.id === N(id));
+const netIn = (v, p) => (v === "contacted" ? p.status !== "new" : p.status === "new" && p.mode === v);
+const daysSince = (iso) => Math.floor((Date.now() - new Date(iso)) / 864e5);
+async function pageNetwork() {
+  state.net = await api("/api/network");
+  state.netView ||= "near";
+  netDraw();
+}
+function netDraw() {
+  const d = state.net, v = state.netView, list = d.people.filter((p) => netIn(v, p)), any = d.found_at || d.people.length;
+  const busy = BG.tasks.some((t) => t.kind === "network" && t.status === "running");
+  const waiting = d.companies[v] || 0;
+  const more = v === "contacted" ? "" : `<button data-do="netMore" data-a="${v}" ${busy || !d.left_today || !waiting ? "disabled" : ""}>Find ${Math.min(5, d.left_today) || 5} more</button>`;
+  $("#main").innerHTML = pageHead("Network", "New people every morning, each with a draft. You copy it and send it yourself.", any ? `<button class="ghost" data-do="netAddress">Email ending</button><button data-do="netAdd">Add from LinkedIn</button>${more}` : "") +
+    (any ? `<div class="tabs">${NET_VIEWS.map(([k, l]) => `<button data-do="netView" data-a="${k}" class="${v === k ? "on" : ""}">${l}<span class="count">${d.people.filter((p) => netIn(k, p)).length}</span></button>`).join("")}</div>
+      <p class="small muted netgoal">${NET_GOAL[v]}</p>${busy ? `<div class="banner">Reading company websites. This takes about a minute; you can leave this page.</div>` : ""}
+      ${list.length ? `<div class="jlist">${list.map(v === "contacted" ? netSentRow : netRow).join("")}</div>` : v === "contacted" ? empty("Nobody contacted yet", "Copy a draft, send it, then press I sent it.")
+        : empty("Nobody new here", !d.left_today ? `You've had ${d.limit} new people today, the daily limit.` : waiting ? "Press Find more, or wait for tomorrow morning." : "No companies left to check. Press Refresh companies.")}
+      <p class="small muted netfoot">${waiting ? `${waiting} more companies to check${v === "near" ? " in and around Toronto" : ""}. ` : ""}${d.found_at ? `List refreshed ${ago(d.found_at)}. ` : ""}<button class="sm ghost" data-do="netFind" ${busy ? "disabled" : ""}>Refresh companies</button><br>
+      Company lists: open data from Mississauga, York Region and Brampton, Hacker News hiring posts, and employers in your Job Radar.</p>`
+      : `<div class="empty"><b>${busy ? "Finding companies" : "Find companies to write to"}</b>${busy ? "This takes about a minute." : "Job Radar reads the business lists of Mississauga, York Region and Brampton, public hiring posts, and the employers you already have."}
+         <div class="actionbar"><button class="primary" data-do="netFind" ${busy ? "disabled" : ""}>Find companies</button></div></div>`);
+  $$("#main .ndraft [data-f]").forEach((el) => (el.onchange = () => netSave(el)));
+}
+function netWho(p) {
+  const site = p.website ? `<a href="${esc(p.website)}" target="_blank" rel="noopener">${esc(p.company)}</a>` : esc(p.company);
+  const name = p.name || (p.kind === "inbox" ? "Company inbox" : p.kind === "search" ? "Find the right person" : p.role || "Unknown name");
+  return `<div class="t">${esc(name)}</div><div class="small">${p.role && p.role !== name ? `${esc(p.role)}, ` : ""}${site}${p.town && p.town !== "Remote" ? `, ${esc(p.town)}` : ""}</div>`;
+}
+function netRow(p) {
+  const m = p.message, canMail = p.email && !p.refuses, show = p.show || (canMail ? "email" : "note"), words = (show === "email" ? m.email : m.note).trim();
+  const src = p.source_url && /^https?:/.test(p.source_url) ? `<a href="${esc(p.source_url)}" target="_blank" rel="noopener">where it's published</a>` : "";
+  return `<article class="nrow"><div class="nwho">${netWho(p)}
+      <ul class="small nwhy">${p.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+      ${p.about ? `<p class="small muted nabout">${esc(p.about.slice(0, 220))}</p>` : ""}
+      ${canMail ? `<p class="small">${esc(p.email)} <button class="sm ghost" data-do="netCopy" data-a="${p.id}" data-b="address">Copy</button><br><span class="muted">${p.by_hand ? `Added by you. Finders often work an address out, so it can bounce. <button class="sm ghost" data-do="netEmail" data-a="${p.id}" data-b="remove">Remove</button>` : src ? `See ${src}.` : ""}</span></p>`
+        : p.refuses ? `<p class="small muted">Their site says no unsolicited messages, so there is no email here.</p>`
+        : `<p class="small muted">No published email found yet.${src ? ` Named on ${src.replace("where it's published", "their website")}.` : ""}</p>
+          <div class="nfind"><input id="nl${p.id}" value="${p.profile ? esc(p.linkedin) : ""}" placeholder="Paste their LinkedIn link" aria-label="LinkedIn link of ${esc(p.name || p.company)}">${state.net.hunter ? `<button data-do="netHunter" data-a="${p.id}">Get email</button>` : ""}</div>
+          <div class="nfind"><button data-do="netMeteor" data-a="#nl${p.id}">Look up on Mailmeteor ${icon("ext", 13)}</button></div>
+          <div class="nfind"><input id="ne${p.id}" type="email" placeholder="Paste the email you found" aria-label="Email of ${esc(p.name || p.company)}"><button data-do="netEmail" data-a="${p.id}">Save</button></div>`}
+      ${p.others.length ? `<p class="small muted">Also there: ${p.others.map((o) => `<a href="${esc(o.linkedin)}" target="_blank" rel="noopener">${esc(o.name)}</a>${o.role ? ` (${esc(o.role)})` : ""}`).join(", ")}</p>` : ""}
+    </div><div class="ndraft">
+      <div class="nbar"><div class="tabs">${canMail ? `<button data-do="netKind" data-a="${p.id}" data-b="email" class="${show === "email" ? "on" : ""}">Email</button>` : ""}<button data-do="netKind" data-a="${p.id}" data-b="note" class="${show === "note" ? "on" : ""}">LinkedIn note</button></div>
+        <span class="small muted">${show === "email" ? "" : `${words.length} of 300 characters`}</span></div>
+      ${m.plain ? `<p class="small muted">Basic draft. Add your own line before you send it.</p>` : ""}
+      ${show === "email" && !p.edit ? netLetter(p) : show === "email" ? `<input data-f="subject" data-id="${p.id}" aria-label="Subject" value="${esc(m.subject)}"><textarea data-f="email" data-id="${p.id}" aria-label="Email to ${esc(p.name || p.company)}">${esc(m.email)}</textarea>`
+        : `<textarea class="short" data-f="note" data-id="${p.id}" maxlength="600" aria-label="LinkedIn note to ${esc(p.name || p.company)}">${esc(m.note)}</textarea>`}
+      <div class="actionbar">${show === "email" ? `<button class="primary" data-do="netCopy" data-a="${p.id}" data-b="email">Copy email</button><button data-do="netCopy" data-a="${p.id}" data-b="subject">Copy subject</button><button data-do="netEdit" data-a="${p.id}">${p.edit ? "Show letter" : "Edit wording"}</button>`
+        : `<button class="primary" data-do="netCopy" data-a="${p.id}" data-b="note">Copy note</button><a class="btn" href="${esc(p.linkedin)}" target="_blank" rel="noopener">${p.profile ? "Open LinkedIn profile" : "Find on LinkedIn"} ${icon("ext", 13)}</a>`}
+        <button data-do="netStatus" data-a="${p.id}" data-b="sent">${icon("check", 13)} I sent it</button><button class="ghost" data-do="netStatus" data-a="${p.id}" data-b="skipped">Skip</button></div>
+    </div></article>`;
+}
+function netSentRow(p) {
+  const n = p.contacted_at ? daysSince(p.contacted_at) : 0;
+  const [label, cls] = { sent: ["Waiting for a reply", ""], replied: ["Replied", "b-ok"], no: ["Don't contact", "b-no"] }[p.status];
+  const tip = p.status === "replied" ? [p.message.next, p.mode === "near" ? "Before any paid work, check that your study or work permit allows it." : ""].filter(Boolean).join(" ")
+    : p.status === "sent" && n >= 5 ? `No reply for ${n} days. One short follow-up is fine.` : "";
+  return `<div class="mrow"><div><div class="m2"><span class="badge ${cls}">${label}</span><span class="small muted">${p.channel === "linkedin" ? "LinkedIn" : "Email"}${p.contacted_at ? `, ${ago(p.contacted_at)}` : ""}</span></div>${netWho(p)}
+    ${tip ? `<p class="small why">${esc(tip)}</p>` : ""}
+    <div class="acts">${p.status === "sent" ? `<button class="sm" data-do="netStatus" data-a="${p.id}" data-b="replied">They replied</button>` : ""}
+      ${p.status !== "no" ? `<button class="sm" data-do="netStatus" data-a="${p.id}" data-b="no">They said no</button><button class="sm ghost" data-do="netStatus" data-a="${p.id}" data-b="new">Not sent yet</button>` : ""}</div></div></div>`;
+}
+// The email as a letter on a sheet. Every style is written on the element itself, because mail programs drop style sheets.
+const netLink = (x) => (/@/.test(x) ? `mailto:${x}` : /^https?:/.test(x) ? x : `https://${x}`);
+const netShort = (x) => x.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+const netToday = () => new Date().toLocaleDateString("en-CA", { year: "numeric", month: "long", day: "numeric" });
+function netLetter(p) {
+  const s = state.net.sender, serif = "font-family:Georgia,'Times New Roman',serif", sans = "font-family:Helvetica,Arial,sans-serif", navy = "#1b365d";
+  const links = s.links.map((x) => `<a href="${esc(netLink(x))}" style="color:${navy};text-decoration:none">${esc(netShort(x))}</a>`).join("<br>");
+  const paras = p.message.email.trim().split(/\n\s*\n/).map((t) => `<p style="margin:0 0 16px;${serif};font-size:16px;line-height:26px;color:#222222">${esc(t.trim()).replace(/\n/g, "<br>")}</p>`).join("");
+  const to = [p.name && `<b>${esc(p.name)}</b>`, p.name && p.role ? esc(p.role) : "", esc(p.company)].filter(Boolean).join("<br>");
+  return `<table class="nletter" role="presentation" width="640" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="width:100%;max-width:640px;background:#ffffff;border:1px solid #d9dde3;border-collapse:separate;border-radius:0;box-shadow:none">
+    <tr><td style="padding:36px 40px 0;border:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border:0;border-radius:0;box-shadow:none;background:#ffffff"><tr>
+      <td valign="top" style="padding:0 16px 18px 0;border:0;border-bottom:2px solid ${navy};vertical-align:top"><div style="${serif};font-size:25px;line-height:30px;color:${navy}">${esc(s.name || "Your name")}</div>${s.line ? `<div style="${sans};font-size:12px;line-height:18px;color:#5a6472;padding-top:4px">${esc(s.line)}</div>` : ""}</td>
+      <td valign="top" align="right" style="padding:4px 0 18px;border:0;border-bottom:2px solid ${navy};vertical-align:top;text-align:right;${sans};font-size:12px;line-height:19px;color:${navy}">${links}</td></tr></table></td></tr>
+    <tr><td style="padding:24px 40px 0;border:0;${sans};font-size:13px;line-height:20px;color:#444c58">${esc(netToday())}<br><br>${to}</td></tr>
+    <tr><td style="padding:24px 40px 0;border:0;${sans};font-size:14px;line-height:20px;color:${navy}"><b>Re: ${esc(p.message.subject)}</b></td></tr>
+    <tr><td style="padding:18px 40px 0;border:0">${paras}<p style="margin:0;${serif};font-size:16px;line-height:26px;color:#222222">Kind regards,<br><br>${esc(s.name)}</p></td></tr>
+    <tr><td style="padding:28px 40px 30px;border:0;${sans};font-size:11px;line-height:17px;color:#6a7280">${s.place ? `${esc(s.place)}<br>` : ""}${esc(s.optout)}</td></tr></table>`;
+}
+const netPlain = (p) => { const s = state.net.sender; return [p.message.email.trim(), "", "Kind regards,", s.name, "", ...s.links, s.place, "", s.optout].join("\n"); };
+function netAdd() {
+  const m = modal(`<h2>Get someone's email from LinkedIn</h2><p class="small">Copy the link of their profile page, look up their email on Mailmeteor (free), and paste it below. Job Radar then writes them a letter.</p>
+    <label class="field"><span>LinkedIn link</span><input id="laUrl" placeholder="linkedin.com/in/their-name"></label>
+    <p><button data-do="netMeteor" data-a="#laUrl">Look up on Mailmeteor ${icon("ext", 13)}</button></p>
+    <label class="field"><span>Email you found (optional)</span><input id="laMail" type="email"></label>
+    <label class="field"><span>Name</span><input id="laName"></label><label class="field"><span>Company</span><input id="laCo"></label>
+    <label class="field"><span>Where are they?</span><select id="laMode"><option value="near">Near me, ask to meet</option><option value="remote">Far away, ask a question</option></select></label>
+    <p class="small muted">${state.net.hunter ? "Leave the email empty and Job Radar asks Hunter for a published one. " : ""}Without an email you still get a LinkedIn note.</p>
+    <div class="actionbar" style="justify-content:flex-end"><button id="laNo">Cancel</button><button class="primary" id="laYes">Write to them</button></div>`);
+  $("#laMode", m).value = state.netView === "remote" ? "remote" : "near";
+  $("#laUrl", m).focus();
+  $("#laNo", m).onclick = () => m.remove();
+  $("#laYes", m).onclick = async () => {
+    const b = $("#laYes", m); b.disabled = true; b.textContent = "Looking and writing…";
+    try {
+      const r = await post("/api/network/linkedin", { linkedin: $("#laUrl", m).value, name: $("#laName", m).value, company: $("#laCo", m).value, mode: $("#laMode", m).value, email: $("#laMail", m).value });
+      m.remove(); state.netView = r.mode; toast(r.found ? "The letter is ready" : "No email yet. A LinkedIn note is ready", r.found ? "ok" : ""); pageNetwork();
+    } catch (e) { toast(e.message, "err"); b.disabled = false; b.textContent = "Write to them"; }
+  };
+}
+function netRun(label, path, body) {
+  bgStart("network", label, path, body);
+  netDraw();
+}
+const netFind = () => netRun("Companies to write to", "/api/network/companies", {});
+const netMore = (mode) => netRun("New people", "/api/network/people", { mode });
+BG.handlers.network = (t, result) => {
+  if (result?.added === 0) toast("No new person found in this batch. Try again for the next companies.");
+  if (location.hash === "#network") pageNetwork();
+};
+async function netSave(el) {
+  const p = netPerson(el.dataset.id);
+  p.message[el.dataset.f] = el.value;
+  const { subject, email, note } = p.message;
+  await api(`/api/network/${p.id}/draft`, { method: "PUT", body: JSON.stringify({ subject, email, note }) }).catch((e) => toast(e.message, "err"));
+}
+async function netCopy(id, what) {
+  const p = netPerson(id), text = what === "address" ? p.email : $(`#main [data-f="${what}"][data-id="${id}"]`)?.value ?? p.message[what];
+  try {
+    if (what !== "email") await navigator.clipboard.writeText(text);
+    else { // the letter keeps its look when it's pasted into Gmail or Outlook; plain-text boxes get the words
+      p.message.email = text;
+      const blob = (type, s) => new Blob([s], { type });
+      await navigator.clipboard.write([new ClipboardItem({ "text/html": blob("text/html", netLetter(p)), "text/plain": blob("text/plain", netPlain(p)) })]);
+    }
+  } catch { return toast("Couldn't copy. Select the text and copy it yourself.", "err"); }
+  toast({ address: "Address copied", subject: "Subject copied", email: "Letter copied. Paste it into a new email", note: "Note copied" }[what], "ok");
+}
+async function netStatus(id, status) {
+  const p = netPerson(id), before = p.status, channel = p.show === "note" || !p.email || p.refuses ? "linkedin" : "email";
+  if (status === "no" && !confirm(`Take ${p.name || p.company} off your list for good?`)) return;
+  await post(`/api/network/${id}/status`, status === "sent" ? { status, channel } : { status });
+  const undo = status === "no" ? null : { label: "Undo", run: async () => { await post(`/api/network/${id}/status`, before === "sent" ? { status: before, channel } : { status: before }); pageNetwork(); } };
+  toast({ sent: "Moved to Contacted", skipped: "Skipped", replied: "Marked as replied", no: "They won't be suggested again", new: "Moved back" }[status], "ok", undo);
+  return pageNetwork();
+}
+// Mailmeteor's finder is free for lookups by hand and blocks automated ones, so this only copies the link and opens the page.
+async function netMeteor(sel) {
+  const link = $(sel).value.trim();
+  if (!/linkedin\.com\/in\/./i.test(link)) { toast("Paste their LinkedIn link first. It looks like linkedin.com/in/their-name.", "err"); return $(sel).focus(); }
+  const copied = navigator.clipboard.writeText(/^https?:/i.test(link) ? link : `https://${link}`).then(() => true, () => false);
+  window.open("https://mailmeteor.com/tools/linkedin-email-finder", "_blank", "noopener");
+  toast((await copied) ? "Link copied. Paste it into Mailmeteor, then bring the email back here" : "Copy the LinkedIn link into Mailmeteor, then bring the email back here", "ok");
+}
+async function netEmail(id, remove) {
+  const email = remove ? "" : $(`#ne${id}`).value.trim();
+  if (!remove && !email) { toast("Paste the email you found first.", "err"); return; }
+  try { await api(`/api/network/${id}/email`, { method: "PUT", body: JSON.stringify({ email, linkedin: remove ? "" : $(`#nl${id}`).value.trim() }) }); toast(remove ? "Email removed" : "Email saved. The letter is ready", "ok"); pageNetwork(); }
+  catch (e) { toast(e.message, "err"); }
+}
+async function netHunter(id, el) {
+  el.disabled = true; el.textContent = "Looking…";
+  const linkedin = $(`#nl${id}`)?.value.trim() || "";
+  try { const r = await post(`/api/network/${id}/hunter`, { linkedin }); toast(r.found ? "Found a published address" : "Hunter has no published address for this person", r.found ? "ok" : ""); }
+  catch (e) { toast(e.message, "err"); el.disabled = false; el.textContent = "Get email"; return; }
+  return pageNetwork();
+}
+function netAddress() {
+  const m = modal(`<h2>How your emails end</h2><p class="small">Every email closes with your name, your contact details and a line that lets people say no. Canada's anti-spam law also asks for a mailing address in business email. A PO box works.</p>
+    <label class="field"><span>Mailing address</span><input id="naAddr" value="${esc(state.net.address)}" placeholder="Street, city, postal code"></label>
+    <div class="actionbar" style="justify-content:flex-end"><button id="naNo">Cancel</button><button class="primary" id="naYes">Save address</button></div>`);
+  $("#naNo", m).onclick = () => m.remove();
+  $("#naYes", m).onclick = async () => { try { await post("/api/network/address", { address: $("#naAddr", m).value }); m.remove(); toast("Address saved", "ok"); pageNetwork(); } catch (e) { toast(e.message, "err"); } };
+}
+
 // ---------------- Add / import ----------------
 async function pageAdd() {
   $("#main").innerHTML = `${pageHead("Add or import", "Found a job somewhere else? Add it here and it gets scored like any other.")}
@@ -1004,7 +1191,7 @@ async function refreshCounts() {
 }
 function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem("jr-theme", t); $("#themeBtn").innerHTML = icon(t === "dark" ? "sun" : "moon", 16); }
 
-const PAGES_META = { today: "Today", jobs: "Jobs", add: "Add / Import", pipeline: "Pipeline", emails: "Emails", studio: "Resume Studio", bank: "Bank editor", documents: "Documents", prep: "Interview prep", insights: "Insights", runs: "Searches", settings: "Settings", review: "Review document" };
+const PAGES_META = { today: "Today", jobs: "Jobs", add: "Add / Import", pipeline: "Pipeline", emails: "Emails", network: "Network", studio: "Resume Studio", bank: "Bank editor", documents: "Documents", prep: "Interview prep", insights: "Insights", runs: "Searches", settings: "Settings", review: "Review document" };
 function paletteItems(q) {
   const items = Object.entries(PAGES_META).filter(([k]) => k !== "review").map(([k, l]) => ({ label: `Go to ${l}`, hint: "page", run: () => (location.hash = "#" + k) }));
   items.push({ label: "Run search now", hint: "action", run: runNow }, { label: "Toggle dark mode", hint: "action", run: () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") },
@@ -1069,7 +1256,7 @@ function shortcuts() {
 }
 
 // ---------------- routing ----------------
-const pages = { today: pageToday, jobs: pageJobs, pipeline: pagePipeline, emails: pageEmails, add: pageAdd, runs: pageRuns, settings: pageSettings };
+const pages = { today: pageToday, jobs: pageJobs, pipeline: pagePipeline, emails: pageEmails, network: pageNetwork, add: pageAdd, runs: pageRuns, settings: pageSettings };
 async function route(soft = false) {
   const raw = (location.hash || "#today").slice(1);
   const [p, arg] = raw.split("/");

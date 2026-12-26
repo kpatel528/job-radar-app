@@ -1,0 +1,989 @@
+"""Network: companies worth writing to, the people there, and a short first message for each.
+
+Job Radar never sends anything. It finds people, writes a draft, and you copy it and send it yourself.
+Rules kept here:
+ - company websites are read only where their robots.txt allows it; a site that refuses is left alone
+ - addresses are used only as published on a page (the page is saved with the contact); hidden or scrambled ones are not decoded
+ - a site that says it doesn't want unsolicited messages gets no email draft
+ - names and addresses are encrypted in the database and never sent to the AI, which writes to "[name]"
+ - LinkedIn is never opened or read; the page only shows a search link for you to click"""
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import logging
+import math
+import re
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+from urllib.parse import quote_plus, unquote, urljoin, urlsplit
+
+import httpx
+from sqlalchemy import func, select
+
+from . import ai_models, budget, db, geo, secrets
+from . import bank as B
+from .config import TZ
+from .facts import _gaps_mentioned
+from .models import Application, Company, Contact, Job, Lead, LLMCall, utcnow
+from .normalize import norm_company
+from .security import fetch_public
+from .settings_store import get_settings
+
+log = logging.getLogger("jobradar.network")
+UA = {"User-Agent": "JobRadar/1.0 (personal job tracker)", "Accept": "text/html,application/xhtml+xml"}
+MAX_PER_DAY = 10  # new people a day, whatever button is pressed
+DAILY = {"near": 3, "remote": 2}
+
+# ---------------- places ----------------
+TOWNS = {"toronto": (43.653, -79.383), "north york": (43.767, -79.412), "scarborough": (43.774, -79.257), "etobicoke": (43.654, -79.567),
+         "mississauga": (43.589, -79.644), "brampton": (43.683, -79.759), "markham": (43.856, -79.337), "vaughan": (43.837, -79.508),
+         "concord": (43.800, -79.483), "thornhill": (43.816, -79.424), "richmond hill": (43.882, -79.440), "aurora": (44.000, -79.467),
+         "newmarket": (44.059, -79.461), "king": (43.927, -79.527), "whitchurch-stouffville": (43.971, -79.244), "stouffville": (43.971, -79.244),
+         "east gwillimbury": (44.105, -79.420), "georgina": (44.296, -79.436), "oakville": (43.447, -79.667), "burlington": (43.325, -79.799),
+         "milton": (43.518, -79.877), "pickering": (43.838, -79.087), "ajax": (43.850, -79.020), "whitby": (43.897, -78.943),
+         "oshawa": (43.897, -78.865), "hamilton": (43.256, -79.871)}
+
+
+def km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    (la, lo), (lb, lp) = [(math.radians(x), math.radians(y)) for x, y in (a, b)]
+    h = math.sin((lb - la) / 2) ** 2 + math.cos(la) * math.cos(lb) * math.sin((lp - lo) / 2) ** 2
+    return 12742 * math.asin(math.sqrt(h))
+
+
+def town_of(locs: list[str]) -> str | None:
+    blob = " | ".join(l for l in locs or [] if l and not geo.in_us(l)).lower()
+    return next((t for t in sorted(TOWNS, key=len, reverse=True) if re.search(rf"\b{re.escape(t)}\b", blob)), None)
+
+
+# ---------------- company sources ----------------
+_TECH = " OR ".join("({0} >= {1} AND {0} < {2})".format("{c}", lo, hi) for lo, hi in
+                    ((541500, 541600), (511200, 511300), (513200, 513300), (518000, 519000), (541700, 541800),
+                     (54150, 54160), (51120, 51130), (51320, 51330), (51800, 51900), (54170, 54180)))
+DIRECTORIES = [
+    {"key": "Mississauga business directory", "url": "https://services6.arcgis.com/hM5ymMLbxIyWTjn2/arcgis/rest/services/2025_Mississauga_Business_Directory/FeatureServer/0",
+     "code": "NAICSCode", "name": "BusinessName", "web": "WebAddress", "size": "EmplRange", "what": "NAICSDescription", "town": "Mississauga",
+     "page": "https://data.mississauga.ca"},
+    {"key": "York Region business directory", "url": "https://services1.arcgis.com/GzvOwaQBbX7KLiuG/arcgis/rest/services/Business_Directory_2024/FeatureServer/1",
+     "code": "PRIM_NAICS", "name": "NAME", "web": "WEBSITE", "size": "EMPLOYEE_RANGE", "what": "BUS_ACTIVITY_DESC", "town_field": "MUNICIPALITY",
+     "page": "https://insights-york.opendata.arcgis.com"},
+    {"key": "Brampton business directory", "url": "https://services3.arcgis.com/rl7ACuZkiFsmDA2g/arcgis/rest/services/Economic_Development/FeatureServer/0",
+     "code": "NAICS_DETAIL", "name": "COMPANY_NAME", "web": "WEBURL", "size": "TOTAL_EMPLOYEE_GROUPED", "what": "PRODUCT_DESC", "town": "Brampton",
+     "page": "https://geohub.brampton.ca"},
+]
+_DEV = re.compile(r"software|developer|data|programmer|machine learning|\bai\b|\bml\b|full[- ]?stack|back[- ]?end|front[- ]?end|firmware|embedded|devops|web|cloud|analytics", re.I)
+_NOT_TECH = re.compile(r"\b(repair|cell ?phone|cellular|wireless store|print(ing|er)|sign(s|age)|retail|staffing|recruit|courier|warehouse|toner|surveillance install)", re.I)
+_LAB = re.compile(r"research|laborator|pharma|clinical|biolog|medical", re.I)
+_SOFTWARE = re.compile(r"\b(software|data|analytics|apps?|web|cloud|saas|platform|machine learning|artificial intelligence|ai|fintech|"
+                       r"developer|programming|robotic|embedded|cyber)\b", re.I)
+_SOCIAL = re.compile(r"(^|\.)(linkedin|facebook|instagram|twitter|x|youtube|google|wixsite|yelp|yellowpages|kijiji|github|notion|linktr)\.[a-z.]+$")
+_ATS = re.compile(r"greenhouse|lever\.co|ashbyhq|workday|myworkday|icims|smartrecruiters|workable|bamboohr|successfactors|taleo|oraclecloud|jobvite|breezy|"
+                  r"recruitee|teamtailor|indeed|linkedin|glassdoor|ziprecruiter|simplify|jobright|applytojob|paylocity|adp\.com|ultipro|dayforce|eightfold|"
+                  r"phenom|rippling|avature|jobs2web|csjobs|jobbank|njoyn|zohorecruit|google\.|github|notion|wellfound|ycombinator")
+
+
+def website(raw: str | None) -> str | None:
+    raw = (raw or "").strip().split()[0] if (raw or "").strip() else ""
+    if not raw or "." not in raw or "@" in raw:
+        return None
+    if not re.match(r"https?://", raw, re.I):
+        raw = "https://" + raw
+    try:
+        host = (urlsplit(raw).hostname or "").lower()
+    except ValueError:
+        return None
+    if not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host) or _SOCIAL.search(host):
+        return None
+    return f"https://{host}/"
+
+
+def domain(url: str | None) -> str:
+    """The part an email address at this company ends with: careers.acme.co.uk -> acme.co.uk."""
+    parts = ((urlsplit(url or "").hostname or "").lower()).split(".")
+    n = 3 if len(parts) > 2 and parts[-2] in ("co", "com", "on", "gc", "gov", "org", "net", "ac") and len(parts[-1]) == 2 else 2
+    return ".".join(parts[-n:])
+
+
+def _own_site(company: str, url: str | None) -> str | None:
+    """The employer's own website, when the apply link is on it (and not on a hiring service)."""
+    host = (urlsplit(url or "").hostname or "").lower()
+    if not host or _ATS.search(host):
+        return None
+    d = domain(url)
+    words = [w for w in norm_company(company).split() if len(w) > 2]
+    return f"https://{d}/" if words and re.sub(r"\W", "", words[0]) in d.split(".")[0].replace("-", "") else None
+
+
+def people_low(size: str | None) -> int | None:
+    m = re.search(r"\d[\d,]*", size or "")
+    return int(m.group().replace(",", "")) if m else None
+
+
+def _directory(src: dict) -> list[dict]:
+    out, offset = [], 0
+    fields = [src[k] for k in ("name", "web", "size", "what") if src.get(k)] + ([src["town_field"]] if src.get("town_field") else [])
+    where = f"({_TECH.replace('{c}', src['code'])}) AND {src['web']} IS NOT NULL"
+    while offset < 6000:
+        r = httpx.get(src["url"] + "/query", timeout=30, headers={"User-Agent": UA["User-Agent"]}, params={
+            "where": where, "outFields": ",".join(fields), "returnGeometry": "true", "outSR": 4326, "resultOffset": offset, "resultRecordCount": 1000,
+            "orderByFields": "OBJECTID", "f": "json"})
+        r.raise_for_status()
+        d = r.json()
+        if "features" not in d:
+            raise RuntimeError(str(d.get("error", {}).get("message") or "no rows"))
+        for f in d["features"]:
+            a, g = f["attributes"], f.get("geometry") or {}
+            site, what = website(a.get(src["web"])), (a.get(src["what"]) or "").strip()
+            name = re.sub(r"\s+", " ", a.get(src["name"]) or "").strip()
+            if not site or not name or _NOT_TECH.search(f"{name} {what}") or (_LAB.search(f"{name} {what}") and not _SOFTWARE.search(what)):
+                continue
+            town = (a.get(src.get("town_field", "")) or src.get("town") or "").title()
+            size = a.get(src["size"])
+            out.append({"name": name.title() if name.isupper() else name, "mode": "near", "town": town, "website": site, "what": what[:400].capitalize() if what.isupper() else what[:400],
+                        "size": size if people_low(size) else None, "source": src["key"], "source_url": src["page"],
+                        "exact": bool(g.get("y")), "at": (g["y"], g["x"]) if g.get("y") and g.get("x") else TOWNS.get(town.lower())})
+        offset += len(d["features"])
+        if not d["features"] or not d.get("exceededTransferLimit"):
+            break
+    return out
+
+
+# ---------------- Hacker News "Who is hiring?" (its public API): employers who ask to be written to ----------------
+_MAIL = re.compile(r"(?<![\w.+-])[A-Za-z0-9][\w.+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_INTRO = re.compile(r"\b(?:I['’]m|I am|My name is)\s+([A-Z][a-zà-ÿ'’-]+(?:\s[A-Z][a-zà-ÿ'’-]+)?)(?=[,.\s!])(?:,?\s+(?:the |a |an )?([^.\n!]{3,60}))?")
+_WIDE = re.compile(r"canad|toronto|north america|americas|worldwide|global|anywhere|international|any ?where", re.I)
+
+
+def _text(fragment: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<p>|<br\s*/?>", "\n", fragment or ""))).strip()
+
+
+def redact_name(text: str, name: str) -> str:
+    for part in sorted({name, *name.split()}, key=len, reverse=True):
+        if len(part) > 1:
+            text = re.sub(rf"(?<!\w){re.escape(part)}(?!\w)", "[name]", text)
+    return text
+
+
+def redact(text: str, *names: str | None) -> str:
+    """Take addresses, phone numbers and the person's name out of a text."""
+    text = re.sub(r"\+?\d[\d ().-]{8,}\d", "[phone]", _MAIL.sub("[email]", text or ""))
+    for n in names:
+        text = redact_name(text, n or "")
+    return text
+
+
+def parse_post(raw: str, url: str) -> dict | None:
+    """One "Who is hiring?" post -> a company, with the person who posted when they introduce themselves."""
+    text = _text(raw)
+    head = text.split("\n")[0]
+    parts = [p.strip() for p in head.split("|") if p.strip()]
+    if len(parts) < 2 or re.search(r"\b(closed|filled|commission)\b", head, re.I) or not re.search(rf"engineer|{_DEV.pattern}", head, re.I) or len(parts[0]) > 60 or _MAIL.search(parts[0]):
+        return None
+    town = town_of([head])
+    remote = re.search(r"remote", head, re.I)
+    if not town and (not remote or (re.search(r"\bUS\b|U\.S\.|USA|United States|remote[^|]{0,12}[(\[]", head, re.I) and not _WIDE.search(head))):
+        return None
+    name = re.sub(r"\s*[(\[].*$|https?://\S+", "", parts[0]).strip(" -–")
+    if not name:
+        return None
+    who = _INTRO.search(text)
+    person = who.group(1) if who else None
+    role = re.split(r"\s+(?:at|of|from|with|for)\s|,| and | - ", who.group(2) or "")[0].strip() if who else ""
+    mail = next(iter(_MAIL.findall(text)), None)
+    site = next((w for u in re.findall(r"https?://[^\s<>\")]+", text) if (w := website(u)) and _own_site(parts[0], w)), None)
+    return {"name": name, "mode": "near" if town else "remote", "town": (town or "Remote").title(), "website": site, "size": None,
+            "what": redact(" ".join(text.split("\n")[1:]) or head, person)[:400], "source": "Hacker News: Who is hiring?", "source_url": url,
+            "at": TOWNS.get(town or ""), "hiring": redact(" | ".join(parts[1:]), person)[:160], "wide": bool(_WIDE.search(head)),
+            "person": {"name": person or "", "email": mail or "", "role": role if ROLE.search(role) else "Wrote the hiring post"} if mail or person else None}
+
+
+def _hacker_news() -> list[dict]:
+    api = "https://hn.algolia.com/api/v1/search_by_date"
+    with httpx.Client(timeout=30, headers={"User-Agent": UA["User-Agent"]}) as c:
+        r = c.get(api, params={"tags": "story,author_whoishiring", "hitsPerPage": 6})
+        r.raise_for_status()
+        story = next((h["objectID"] for h in r.json()["hits"] if "who is hiring" in h["title"].lower()), None)
+        if not story:
+            return []
+        r = c.get(api, params={"tags": f"comment,story_{story}", "hitsPerPage": 1000})
+        r.raise_for_status()
+    posts = [h for h in r.json()["hits"] if str(h.get("parent_id")) == story]
+    return [p for h in posts if (p := parse_post(h.get("comment_text") or "", f"https://news.ycombinator.com/item?id={h['objectID']}"))]
+
+
+# ---------------- employers already in Job Radar ----------------
+def _employers(s) -> list[dict]:
+    since = utcnow() - timedelta(days=45)
+    applied = {j: a for j, a in s.execute(select(Application.job_id, Application.applied_at).where(Application.applied_at.is_not(None)))}
+    rows = s.execute(select(Job.id, Job.title, Job.locations, Job.apply_url, Company.name).join(Company, Company.id == Job.company_id)
+                     .where((Job.first_seen_at >= since) | Job.id.in_(list(applied))).order_by(Job.first_seen_at.desc())).all()
+    best: dict[str, dict] = {}
+    openings = Counter(norm_company(r[4]) for r in rows)
+    for jid, title, locs, url, company in rows:
+        town = town_of(locs)
+        if not town and geo.blocked(locs, ["US", "QC"], company):
+            continue
+        key, at = norm_company(company), applied.get(jid)
+        old = best.get(key)
+        d = {"name": company, "mode": "near" if town else "remote", "town": (town or "Remote").title(), "website": _own_site(company, url), "size": None, "what": "",
+             "source": "Your Job Radar", "source_url": f"#job/{jid}", "at": TOWNS.get(town or ""), "hiring": title, "applied": at.date().isoformat() if at else None, "wide": True, "postings": openings[key]}
+        if not old:
+            best[key] = d
+        else:
+            old["website"] = old["website"] or d["website"]
+            if (d["applied"] or "") > (old["applied"] or "") or (d["mode"] == "near" and old["mode"] == "remote" and not old["applied"]):
+                best[key] = {**d, "website": old["website"]}
+    return list(best.values())
+
+
+# ---------------- which companies first ----------------
+def rank(l: dict, home: tuple[float, float], today) -> tuple[int, list[str]]:
+    """Points and the reasons shown on the page. Small nearby software companies that are hiring come first."""
+    pts, why = 0, []
+    n = people_low(l.get("size"))
+    if n is not None:
+        pts += 12 if n < 5 else 25 if n < 50 else 18 if n < 100 else 0
+        why.append(f"{l['size'].replace(' to ', '-')} people at this office")
+    if l.get("postings", 0) >= 3:  # many openings at once: a big employer, where a founder won't read your mail
+        pts -= 30
+    if l["mode"] == "near" and l.get("at"):
+        d = km(home, tuple(l["at"]))
+        pts += max(0, round(20 - max(0, d - 10) / 3))
+        why.append(f"In {l['town']}" + (f", about {round(d)} km from you" if l.get("exact") else ""))
+    if l["mode"] == "remote" and l.get("wide"):
+        pts += 12
+    if _SOFTWARE.search(f"{l.get('what') or ''} {l.get('hiring') or ''}"):
+        pts += 15
+        why.append("Works on software or data")
+    if l.get("applied"):
+        if (today - datetime.fromisoformat(l["applied"]).date()).days <= 30:
+            pts += 25
+            why.insert(0, f"You applied there on {datetime.fromisoformat(l['applied']):%b %-d}")
+    if l.get("hiring"):
+        pts += 20 if _DEV.search(l["hiring"]) else 5
+        why.insert(1 if l.get("applied") and why else 0, f"Hiring now: {l['hiring'][:110]}")
+    if l.get("website"):
+        pts += 15
+    if l.get("person"):
+        pts += 20
+        why.insert(0, "Asked to be contacted in a public hiring post")
+    return pts, why[:4]
+
+
+def find_companies() -> dict:
+    """Read every source, then add new companies and refresh the ranking of the ones not looked at yet."""
+    sources = [(d["key"], lambda d=d: _directory(d)) for d in DIRECTORIES] + [("Hacker News: Who is hiring?", _hacker_news)]
+    found, errors, counts = [], {}, {}
+    with ThreadPoolExecutor(4) as ex:
+        for (key, _), fut in [(x, ex.submit(x[1])) for x in sources]:
+            try:
+                rows = fut.result()
+                counts[key] = len(rows)
+                found += rows
+            except Exception as e:  # noqa: BLE001 - one source being down never stops the others
+                errors[key] = type(e).__name__
+    with db.session_scope() as s:
+        jobs = _employers(s)
+        counts["Your Job Radar"] = len(jobs)
+        merged: dict[str, dict] = {}
+        for l in [*jobs, *found]:
+            key = norm_company(l["name"])
+            if not key:
+                continue
+            old = merged.get(key)
+            if not old:
+                merged[key] = l
+                continue
+            if l.get("exact"):  # the office on the map beats the middle of the town
+                old.update(at=l["at"], exact=True, town=l["town"], mode="near")
+            for k in ("website", "size", "what", "at", "person", "hiring", "applied"):
+                old[k] = old.get(k) or l.get(k)
+            if l["mode"] == "near" and old["mode"] == "remote":
+                old["mode"], old["town"] = "near", l["town"]
+        st = get_settings(s)["part_time"]
+        home, today = (st["center_lat"], st["center_lon"]), datetime.now(TZ).date()
+        have = {l.norm_name: l for l in s.execute(select(Lead)).scalars()}
+        new = 0
+        for key, l in merged.items():
+            pts, why = rank(l, home, today)
+            row = have.get(key)
+            if row is None:
+                row = Lead(norm_name=key, name=l["name"][:200])
+                s.add(row)
+                new += 1
+                if l.get("person"):
+                    s.flush()
+                    p = l["person"]
+                    s.add(_contact(row, {**p, "kind": "person" if p["name"] else "inbox", "source_url": l["source_url"]}, l["mode"]))
+            row.score, row.reasons, row.hiring = pts, why, l.get("hiring")
+            if row.status == "new" or not row.website:
+                row.mode, row.town, row.size, row.what = l["mode"], l["town"], l.get("size"), l.get("what")
+                row.website, row.source, row.source_url = l.get("website") or row.website, l["source"], l["source_url"]
+        s.flush()
+        total = dict(s.execute(select(Lead.mode, func.count()).group_by(Lead.mode)).all())
+    return {"new": new, "total": total, "sources": counts, "errors": errors}
+
+
+# ---------------- reading a company's own pages ----------------
+class _Page(HTMLParser):
+    """The lines of text, links, description and structured data of a page."""
+    SKIP = ("script", "style", "noscript", "template", "svg")
+    INLINE = ("a", "span", "b", "strong", "em", "i", "u", "small", "font", "sup", "abbr")
+
+    def __init__(self, text: str):
+        super().__init__(convert_charrefs=True)
+        self.lines, self.links, self.mails, self.ld, self.desc = [], [], [], [], ""
+        self._buf, self._skip, self._ld, self._a = "", 0, False, None
+        try:
+            self.feed(text)
+            self.close()
+        except (AssertionError, ValueError):
+            pass
+        self._flush()
+
+    def _flush(self):
+        t = re.sub(r"\s+", " ", self._buf).strip()
+        if t:
+            self.lines.append(t)
+        self._buf = ""
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "script" and (a.get("type") or "").lower() == "application/ld+json":
+            self._ld = True
+        elif tag in self.SKIP:
+            self._skip += 1
+        elif tag == "meta" and (a.get("name") or a.get("property") or "").lower() in ("description", "og:description"):
+            self.desc = self.desc or (a.get("content") or "").strip()
+        elif tag == "a" and a.get("href"):
+            if a["href"].lower().startswith("mailto:"):
+                self.mails.append(a["href"][7:].split("?")[0])
+            self._a = len(self.links)
+            self.links.append([a["href"], ""])
+        if tag not in self.INLINE:
+            self._flush()
+
+    def handle_endtag(self, tag):
+        if tag == "script" and self._ld:
+            self._ld = False
+        elif tag in self.SKIP:
+            self._skip = max(0, self._skip - 1)
+        if tag == "a":
+            self._a = None
+        if tag not in self.INLINE:
+            self._flush()
+
+    def handle_data(self, data):
+        if self._ld:
+            self.ld.append(data)
+        elif not self._skip:
+            self._buf += data
+            if self._a is not None:
+                self.links[self._a][1] += data
+
+
+ROLE = re.compile(r"\b(co-?founder|founder|owner|ceo|cto|coo|cio|chief [a-z]+(?: [a-z]+)? officer|president|managing (?:partner|director)|principal|partner|"
+                  r"(?:vp|vice president|director|head of|manager)\b[^|]{0,30}|(?:engineering|development|software|data|product|technical|tech|team|talent|recruiting|hr) (?:manager|lead|director)|"
+                  r"(?:software|data|machine learning|ml|full[- ]stack|back[- ]?end|front[- ]?end|devops)[a-z ]{0,20}(?:engineer|developer|scientist)|recruiter|talent acquisition[a-z ]*)\b", re.I)
+_NAME = re.compile(r"^(?:Dr\.? )?[A-ZÀ-Þ][a-zà-ÿ'’]+(?:-[A-Z][a-z]+)?(?: \(?[A-Z][a-z]*\.?\)?)?(?: (?:de|van|von|der|la|al|bin|[A-ZÀ-Þ][A-Za-zà-ÿ'’-]+)){1,2}$")
+_NOT_NAME = set(("our us the team about services service solutions solution engineering software contact meet learn more read chief officer president manager director "
+                 "vice head lead senior junior data cloud digital managed security support customer client story stories case study studies home news blog careers career "
+                 "privacy policy terms canada toronto ontario mississauga markham brampton vaughan street road avenue drive suite business technology technologies systems "
+                 "group inc ltd corp company office hours board advisory leadership management marketing sales product products project projects development design "
+                 "human resources get started book demo free trial view all full bio follow linkedin twitter facebook email phone call why what who how your new founder "
+                 "co-founder owner partner principal operations finance consulting web mobile app north south east west united states great place work quality "
+                 "core values mission vision culture history community award awards partners clients "
+                 "artificial intelligence machine learning open source microsoft google amazon oracle health care request quote").split())
+_REFUSES = re.compile(r"(?:\bno\b|\bnot\b|don['’]t|never|refus\w+|declin\w+)[^.\n]{0,60}\bunsolicited|\bunsolicited\b[^.\n]{0,90}(?:not (?:be )?(?:accept|welcome|consider|permit)|prohibit|deleted|ignored|refused)", re.I)
+_GENERIC = {"info": 1, "hello": 1, "hi": 1, "contact": 1, "contactus": 1, "team": 1, "office": 2, "general": 2, "inquiries": 2, "enquiries": 2, "admin": 3,
+            "careers": 0, "jobs": 0, "hr": 0, "recruiting": 0, "talent": 0, "hiring": 0, "people": 0, "career": 0, "recruitment": 0}
+_NEVER = re.compile(r"^(no-?reply|donotreply|support|help|privacy|legal|abuse|press|media|billing|accounts?|accounting|invoices?|webmaster|security|sales|orders|unsubscribe|"
+                    r"accessibility|postmaster|dpo|gdpr|compliance|investors?|ir|marketing|example|name|your|user|email|service|tickets?)\b", re.I)
+_TEAM = re.compile(r"(?:^|/)(?:(?:our|the|meet|executive|senior|company|about|us|core)[-_ ]?)*(?:team(?:[-_ ]members)?|people|leadership|management(?:[-_ ]team)?|founders?|who[-_ ]?we[-_ ]?are|"
+                   r"about(?:[-_ ]?us)?|our[-_ ]?(?:company|story)|staff)(?=$|[/ .])", re.I)
+_CONTACT = re.compile(r"contact|career|jobs|get-in-touch", re.I)
+
+
+def _rules(text: str) -> list[tuple[bool, str]]:
+    """robots.txt rules for this app: the group naming it, else the * group. [(allowed, pattern)]"""
+    groups, agents, fresh = {}, [], True
+    for line in text.splitlines():
+        k, _, v = line.split("#")[0].partition(":")
+        k, v = k.strip().lower(), v.strip()
+        if k == "user-agent":
+            agents = [v.lower()] if fresh else [*agents, v.lower()]
+            fresh = False
+            groups.setdefault(v.lower(), [])
+        elif k in ("allow", "disallow"):
+            fresh = True
+            for a in agents:
+                if v:
+                    groups[a].append((k == "allow", v))
+    return next((r for a, r in groups.items() if a != "*" and a in "jobradar"), groups.get("*", []))
+
+
+def _allowed(rules: list[tuple[bool, str]], path: str) -> bool:
+    best = (-1, True)
+    for ok, pat in rules:
+        rx = re.escape(pat).replace(r"\*", ".*")
+        if re.match(rx[:-2] + "$" if rx.endswith(r"\$") else rx, path):
+            best = max(best, (len(pat), ok))
+    return best[1]
+
+
+def _is_name(t: str, company: str) -> bool:
+    words = [w.strip(".,()").lower() for w in t.split()]
+    return bool(_NAME.match(t)) and not re.search(r"['’]s\b", t) and not _NOT_NAME & set(words) and not ROLE.search(t) and not set(words) & set(norm_company(company).split())
+
+
+def _role(t: str, company: str) -> str | None:
+    """A job title, unless it names another company (a customer's quote: "CEO, Other Inc.")."""
+    t = t.strip(" ,|–—-")
+    m = ROLE.search(t)
+    if len(t) > 70 or not m or m.start() > 30 or t.endswith((".", "!", "?")):
+        return None
+    tail = re.search(r"(?:\bat\b|@|,|\||\bof\b)\s*(.+)$", t[m.start():])
+    if tail and not ROLE.search(tail.group(1)) and not set(norm_company(tail.group(1)).split()) & set(norm_company(company).split()) \
+            and not re.search(r"engineering|technology|product|operations|sales|development|software|data|marketing|people|finance|design|research|canada|strategy|delivery|services", tail.group(1), re.I):
+        return None
+    return t
+
+
+def people_on(page: _Page, company: str, team_page: bool) -> list[dict]:
+    out: dict[str, dict] = {}
+
+    def add(name, role):
+        out.setdefault(name.lower(), {"name": name, "role": role})
+
+    def walk(x):
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            if x.get("@type") == "Person" and isinstance(x.get("name"), str) and isinstance(x.get("jobTitle"), str) and _is_name(x["name"], company) \
+                    and _role(x["jobTitle"], company):
+                add(x["name"], x["jobTitle"].strip())
+            for v in x.values():
+                walk(v)
+    if team_page:
+        for raw in page.ld:
+            try:
+                walk(json.loads(raw))
+            except (ValueError, RecursionError):
+                continue
+        for i, line in enumerate(page.lines):
+            if _is_name(line, company):
+                role = next((r for t in page.lines[i + 1:i + 3] if (r := _role(t, company))), None)
+                if role:
+                    add(line, role)
+            else:
+                m = re.match(r"^(.{4,40}?)\s*(?:,|\||–|—| - )\s*(.{2,60})$", line)
+                if m and _is_name(m.group(1), company) and _role(m.group(2), company):
+                    add(m.group(1), m.group(2).strip())
+    return list(out.values())
+
+
+def _seniority(role: str, mode: str) -> int:
+    """Lower is better: founders nearby, engineers and leads when remote."""
+    r = role.lower()
+    if re.search(r"sales|marketing|sustainab|financ|legal|communicat|account|clinical|facilit", r) and not re.search(r"founder|owner|\bceo\b", r):
+        return 5
+    order = [r"founder|owner|\bceo\b|(?<!vice )(?<!vice-)president|managing|chief executive", r"\bcto\b|chief tech|(head|vp|director|vice president).*(eng|tech|dev|data|product)",
+             r"(eng|dev|tech|data|team|software|product).*(manager|lead)|\blead\b", r"engineer|developer|scientist", r"recruit|talent|\bhr\b|people"]
+    if mode == "remote":
+        order = [order[3], order[2], order[1], order[0], order[4]]
+    return next((i for i, rx in enumerate(order) if re.search(rx, r)), 5)
+
+
+def look_at(name: str, site: str, mode: str) -> dict:
+    """Read up to five public pages of one company website. {state, people, desc, refuses}"""
+    base = domain(site)
+    host = urlsplit(site).netloc
+
+    def get(url):
+        return fetch_public(url, UA, timeout=8, max_bytes=700_000)
+    try:
+        code, robots = get(f"https://{host}/robots.txt")
+    except httpx.HTTPError:
+        return {"state": "gone"}
+    if code in (401, 403, 429) or code >= 500:
+        return {"state": "closed"}
+    rules = _rules(robots) if code == 200 and "<html" not in robots[:500].lower() else []
+    if not _allowed(rules, "/"):
+        return {"state": "closed"}
+    todo, seen, pages = [(site, False)], set(), []
+    while todo and len(seen) < 5:
+        url, team = todo.pop(0)
+        path = urlsplit(url).path or "/"
+        if path in seen or not _allowed(rules, path):
+            continue
+        seen.add(path)
+        try:
+            code, text = get(url)
+        except httpx.HTTPError:
+            code, text = 0, ""
+        if code != 200:
+            if not pages:
+                return {"state": "closed" if code in (401, 403, 429) else "gone"}
+            continue
+        page = _Page(text)
+        pages.append((url, page, team))
+        if len(pages) == 1:
+            links = {}
+            for href, label in page.links:
+                full = urljoin(url, href).split("#")[0]
+                u = urlsplit(full)
+                if u.scheme in ("http", "https") and domain(full) == base and not u.query and not re.search(r"\.(pdf|jpe?g|png|zip|docx?)$", u.path, re.I):
+                    hit = _TEAM.search(u.path) or _TEAM.search(" ".join(label.split()))
+                    if hit or _CONTACT.search(f"{u.path} {label}"):
+                        first = 2 if not hit else 0 if re.search(r"team|people|leadership|management|founder", hit[0], re.I) else 1
+                        links.setdefault(u.path, (first, len(u.path), full, bool(hit)))
+            todo += [(f, tm) for _, _, f, tm in sorted(links.values())[:6]]
+    refuses = any(_REFUSES.search(" \n".join(p.lines)) for _, p, _ in pages)
+    people: dict[str, dict] = {}
+    mails: dict[str, str] = {}
+    for url, page, team in pages:
+        for p in people_on(page, name, team):
+            people.setdefault(p["name"].lower(), {**p, "kind": "person", "email": "", "source_url": url})
+        for m in [*page.mails, *_MAIL.findall("\n".join(page.lines))]:
+            m = m.strip().strip(".").lower()
+            if _MAIL.fullmatch(m) and m.split("@")[1].endswith(base) and not _NEVER.match(m):
+                mails.setdefault(m, url)
+    inbox = []
+    for m, url in mails.items():
+        local = m.split("@")[0]
+        if local in _GENERIC:
+            inbox.append((_GENERIC[local], m, url))
+            continue
+        owner = next((p for p in people.values() if _fits(local, p["name"])), None)
+        if owner:
+            owner["email"], owner["source_url"] = m, url
+        elif re.fullmatch(r"[a-z]{2,}\.[a-z]{2,}", local):
+            n = local.replace(".", " ").title()
+            people[n.lower()] = {"name": n, "role": "", "kind": "person", "email": m, "source_url": url}
+    useful = [p for p in people.values() if not p["role"] or _seniority(p["role"], mode) < 5]  # not the head of sales
+    best = sorted(useful, key=lambda p: (_seniority(p["role"], mode), not p["email"]))[:3]
+    if inbox and not any(p["email"] for p in best):
+        _, m, url = min(inbox)
+        best = [*best[:2], {"name": "", "role": "Company inbox", "kind": "inbox", "email": m, "source_url": url}]
+    if refuses:
+        best = [{**p, "email": ""} for p in best if p["kind"] == "person"]
+    return {"state": "ok", "people": best, "desc": pages[0][1].desc[:400], "refuses": refuses}
+
+
+def _fits(local: str, name: str) -> bool:
+    first, last = name.lower().split()[0], name.lower().split()[-1]
+    return local in {first, last, first + last, f"{first}.{last}", f"{first}_{last}", f"{first}-{last}", first[0] + last, f"{first[0]}.{last}", first + last[0], last + first[0]}
+
+
+# ---------------- contacts ----------------
+def _contact(lead: Lead, p: dict, mode: str) -> Contact:
+    return Contact(lead_id=lead.id, mode=mode, kind=p["kind"], role=(p.get("role") or "")[:120], source_url=p.get("source_url"),
+                   who_enc=secrets.encrypt(json.dumps({"name": p.get("name") or "", "email": p.get("email") or ""})))
+
+
+def who(c: Contact) -> dict:
+    return json.loads(secrets.decrypt(c.who_enc)) if c.who_enc else {"name": "", "email": ""}
+
+
+def search_link(company: str, name: str, mode: str) -> str:
+    """A LinkedIn people search for you to open. Job Radar never opens it."""
+    return "https://www.linkedin.com/search/results/people/?keywords=" + quote_plus(f"{name} {company}" if name else f"{company} {'founder' if mode == 'near' else 'software engineer'}")
+
+
+def _today_start(now: datetime) -> datetime:
+    return now.astimezone(TZ).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
+
+def used_today(s, now: datetime) -> int:
+    day = now.astimezone(TZ).date().isoformat()
+    return s.execute(select(func.count()).select_from(Contact).where(Contact.picked_on == day)).scalar()
+
+
+_ORDER = {"person": 0, "inbox": 1}
+
+
+def prepare(want: dict[str, int] | None = None, now: datetime | None = None) -> dict:
+    """Choose today's people: look at the best companies not seen yet, keep who is found, and write a draft for each."""
+    now = now or utcnow()
+    day = now.astimezone(TZ).date().isoformat()
+    want = dict(want or DAILY)
+    with db.session_scope() as s:
+        room = MAX_PER_DAY - used_today(s, now)
+        plan = {}
+        for mode, n in want.items():
+            n = min(n, room)
+            room -= n
+            rows = s.execute(select(Lead).where(Lead.mode == mode, Lead.status == "new").order_by(Lead.score.desc()).limit(120)).scalars().all()
+            rows.sort(key=lambda l: (-(l.score // 5), hashlib.sha256(f"{day}{l.id}".encode()).hexdigest()))  # equal scores: a different order each day
+            has: dict[int, int] = {}
+            for i, kind in s.execute(select(Contact.lead_id, Contact.kind).where(Contact.lead_id.in_([l.id for l in rows]))):
+                has[i] = min(has.get(i, 9), _ORDER.get(kind, 2))
+            plan[mode] = (n, [(l.id, l.name, l.website, has.get(l.id)) for l in rows])
+    picked: list[int] = []
+    t0 = time.monotonic()
+    for mode, (n, rows) in plan.items():
+        got = links_only = 0
+        while got < n and rows and time.monotonic() - t0 < 100:
+            size = max(16, n * 4)
+            batch, rows = rows[:size], rows[size:]
+            sites = [(i, nm, w) for i, nm, w, has in batch if w and has is None]
+            with ThreadPoolExecutor(8) as ex:
+                seen = dict(zip([i for i, *_ in sites], ex.map(lambda x, m=mode: _safe_look(x[1], x[2], m), sites), strict=True))
+            with db.session_scope() as s:
+                later = []
+                # someone with a name first, then a company inbox; the ones not needed today are kept for another day
+                batch.sort(key=lambda b, seen=seen: b[3] if b[3] is not None else min((_ORDER.get(p["kind"], 2) for p in (seen.get(b[0]) or {}).get("people") or []), default=3))
+                for i, _, w, _ in batch:
+                    lead, r = s.get(Lead, i), seen.get(i) or {}
+                    lead.checked_at = now
+                    if r.get("state") in ("gone", "closed"):
+                        lead.status, lead.note = "skipped", "Website doesn't answer" if r["state"] == "gone" else "Website doesn't allow automatic reading"
+                        continue
+                    lead.what = lead.what or r.get("desc")
+                    lead.refuses = bool(r.get("refuses"))
+                    for p in r.get("people") or []:
+                        s.add(_contact(lead, p, mode))
+                    s.flush()
+                    first = s.execute(select(Contact).where(Contact.lead_id == i).order_by(Contact.id)).scalars().first()
+                    if first is None:
+                        if w and not lead.hiring:
+                            lead.status, lead.note = "skipped", "No person or address on their website"
+                        else:
+                            later.append(i)
+                        continue
+                    if got >= n:
+                        continue
+                    lead.status, first.picked_on = "picked", day
+                    picked.append(first.id)
+                    got += 1
+                for i in later:  # employers that are hiring but name nobody: a LinkedIn search for you, at most one per list
+                    if got < n and links_only < 1:
+                        lead = s.get(Lead, i)
+                        c = _contact(lead, {"kind": "search", "role": "Team lead or recruiter"}, mode)
+                        c.picked_on, lead.status = day, "picked"
+                        s.add(c)
+                        s.flush()
+                        picked.append(c.id)
+                        got, links_only = got + 1, links_only + 1
+    cost = write_messages(picked)
+    return {"added": len(picked), "cost": cost, "left_today": max(0, room)}
+
+
+def _safe_look(name: str, site: str, mode: str) -> dict:
+    try:
+        return look_at(name, site, mode)
+    except Exception as e:  # noqa: BLE001 - one broken website never stops the morning
+        log.warning("network: a site could not be read (%s)", type(e).__name__)
+        return {"state": "gone"}
+
+
+# ---------------- messages ----------------
+SCHEMA = {"type": "object", "properties": {"messages": {"type": "array", "items": {"type": "object", "properties": {
+    "id": {"type": "integer"}, "subject": {"type": "string"}, "email": {"type": "string"}, "linkedin": {"type": "string"}, "next": {"type": "string"}},
+    "required": ["id", "subject", "email", "linkedin", "next"], "additionalProperties": False}}}, "required": ["messages"], "additionalProperties": False}
+SYSTEM = """You write first messages from a student to people who don't know them. The student reads, edits and sends each one by hand.
+
+Voice: a capable student writing to one person. Plain words, short sentences, first person. No flattery, no "I hope this finds you well", no "passionate", no exclamation marks, no lists, no dashes as punctuation.
+
+Each email:
+- starts with "Hi [name]," (or "Hi," when the person is unknown). Always write the literal [name]; you are never told the real name.
+- 60 to 90 words in the body. End after the question; a signature is added later.
+- one sentence that shows why this company, using only what COMPANY says about it. If little is known, say honestly what caught the student's attention (the open role, the kind of work); never pretend to have used the product or read something.
+- one sentence with the single most relevant thing the student has built, from CANDIDATE FACTS only. Never add a number, tool, employer or result that isn't there. Don't list several projects.
+- one ask, as the last sentence.
+- if they applied, say so plainly in the first two sentences.
+
+The ask depends on MODE:
+- near: propose something small and concrete the student could do for them (a quick look at one problem, a small dashboard, a one-page idea), then ask for 15 minutes over coffee near their office. Say it as an offer, not as work already done.
+- remote: ask ONE specific question about their work or how they hire that can be answered in two lines. Don't ask to meet, call or get a job.
+
+For a company inbox, ask to be pointed to the right person on the software or data team.
+
+subject: under 7 words, specific, lower-key than marketing. linkedin: under 270 characters, same idea, starts with "Hi [name]," and ends with the ask.
+next: for the student only, one or two sentences: what to do after a reply. near: which small sample to show, then a fixed 2-week project to suggest. remote: thank them, share what was done with the advice, ask who else to talk to.
+
+Return one message per PERSON with its id."""
+
+
+def _facts() -> tuple[str, dict]:
+    from .quick_tailor import _fact_library
+    bk = B.load()
+    return (_fact_library(bk)[0] if bk.get("entries") else ""), bk
+
+
+def problems(m: dict, library: str, given: str, gaps: list[str]) -> list[str]:
+    out = []
+    body = m.get("email") or ""
+    if not 25 <= len(body.split()) <= 100:
+        out.append("length")
+    if len(m.get("linkedin") or "") > 290 or not m.get("linkedin"):
+        out.append("linkedin length")
+    text = " ".join((m.get("subject") or "", body, m.get("linkedin") or ""))
+    allowed = B.numbers(f"{library} {given}") | {"15", "2"}
+    if any(n.strip("+%") not in {a.strip("+%") for a in allowed} for n in B.numbers(text)):
+        out.append("a number that isn't in your facts")
+    if _gaps_mentioned(body, gaps):
+        out.append("a skill you don't have")
+    return out
+
+
+def _plain(mode: str, kind: str, company: str, hiring: str | None) -> dict:
+    """The draft when there's no AI key, no budget, or an answer that broke a rule."""
+    why = f"I saw that {company} is hiring ({hiring.split('|')[0].strip()[:80]})" if hiring else f"I came across {company} while looking at software teams"
+    ask = "Could you point me to the right person on your software or data team?" if kind == "inbox" else \
+        "Would you have 15 minutes for a coffee near your office?" if mode == "near" else "What would you want a new graduate to have built before applying to a team like yours?"
+    offer = " I'd be glad to do a small piece of work for you first, so you can judge for yourself." if mode == "near" else ""
+    hi = "Hi," if kind == "inbox" else "Hi [name],"
+    return {"subject": f"A question about {company}"[:60], "email": f"{hi}\n\n{why}. I'm a student who builds software. [Add one line about your most relevant project.]{offer}\n\n{ask}",
+            "linkedin": f"{hi} {why[:110]}. I'm a student who builds software. {ask}"[:285], "next": "", "plain": True}
+
+
+def write_messages(ids: list[int]) -> float:
+    """Drafts for these contacts, in one AI request. Names and addresses stay here. Returns the cost in dollars."""
+    if not ids:
+        return 0.0
+    library, bk = _facts()
+    gaps = bk.get("skills", {}).get("gaps", [])
+    with db.session_scope() as s:
+        settings = get_settings(s)
+        people, given = [], {}
+        for c in s.execute(select(Contact).where(Contact.id.in_(ids)).order_by(Contact.id)).scalars():
+            lead, w = s.get(Lead, c.lead_id), who(c)
+            d = {"id": c.id, "MODE": c.mode, "person": {"inbox": "company inbox", "search": "unknown, found by the student on LinkedIn"}.get(c.kind, c.role or "unknown role"),
+                 "COMPANY": {"name": lead.name, "place": lead.town, "size": lead.size, "about": lead.what, "open role": lead.hiring,
+                             "student applied": next((r[-6:].strip() for r in lead.reasons or [] if r.startswith("You applied")), None)}}
+            given[c.id] = redact(json.dumps(d, ensure_ascii=False), w["name"])
+            people.append((c.id, c.mode, c.kind, lead.name, lead.hiring))
+        model = settings.get("tailor_model") or ai_models.DEFAULT
+        user = "PEOPLE:\n" + "\n".join(given.values())
+        pi, po = ai_models.price(model)
+        est = (len(SYSTEM) + len(library) + len(user)) / 3e6 * pi + 700 * len(ids) / 1e6 * po
+        answer, cost = {}, 0.0
+        if library:
+            try:
+                budget.check(s, settings, "ai", est)
+                s.commit()  # hand the connection back while the AI writes
+                data, tin, tout, _ = ai_models.call(model, SYSTEM, library, user, SCHEMA, 9000)
+                cost = ai_models.cost(model, tin, tout)
+                provider, short = ai_models.split(model)
+                s.add(LLMCall(provider=provider, model=short, task="network", tokens_in=tin, tokens_out=tout, est_cost=est, cost=cost, status="ok"))
+                budget.record(s, "ai", cost, f"network:{short}")
+                answer = {m["id"]: m for m in data.get("messages") or []}
+            except (ai_models.ModelError, budget.BudgetExceeded, budget.NeedsConfirmation) as e:
+                log.warning("network: plain drafts used (%s)", type(e).__name__)
+        for cid, mode, kind, company, hiring in people:
+            m = answer.get(cid)
+            bad = problems(m, library, given[cid], gaps) if m else ["none"]
+            if m and bad:
+                log.info("network: a draft was replaced (%s)", ", ".join(bad))
+            c = s.get(Contact, cid)
+            c.message = _plain(mode, kind, company, hiring) if bad else {k: m[k].strip() for k in ("subject", "email", "linkedin", "next")}
+    return round(cost, 4)
+
+
+OPT_OUT = "If you'd rather not hear from me, just say so and I won't write again."
+
+
+def sender(settings: dict) -> dict:
+    """Your letterhead, from the facts in Resume Studio. Canada's anti-spam law asks for who you are, how to reach you, and a way to say no."""
+    bk = B.load()
+    c = bk.get("contact", {})
+    e = next(iter(bk.get("education") or []), {})
+    return {"name": c.get("name") or "", "line": ", ".join(x for x in (e.get("degree"), e.get("school")) if x),
+            "links": [x for x in (c.get("email"), c.get("website"), c.get("linkedin")) if x],
+            "place": settings["network"].get("address") or c.get("location") or "", "optout": OPT_OUT}
+
+
+def _paragraphs(body: str) -> str:
+    """Splits a message written as one block: why them, what you offer, then the question on its own. No word changes."""
+    m = re.match(r"\s*(Hi\b[^,\n]{0,40},)\s*(.*)", body, re.S)
+    hi, rest = (m.group(1), m.group(2).strip()) if m else ("", body.strip())
+    lines = re.split(r"(?<=[.?!])(?<!\bInc\.)(?<!\bLtd\.)(?<!\bCorp\.)(?<!\bCo\.)\s+(?=[A-Z])", rest)
+    if "\n" not in rest and len(lines) > 3:
+        rest = "\n\n".join((" ".join(lines[:2]), " ".join(lines[2:-1]), lines[-1]))
+    return f"{hi}\n\n{rest}".strip()
+
+
+def draft(c: Contact, company: str) -> dict:
+    """The message with the person's name in it, or your own edited version (kept encrypted, since it can hold the name).
+    The greeting and wording only: the page adds the letterhead, sign-off and ending."""
+    w, m = who(c), c.message or {}
+    mine = w.get("draft")
+    if mine:
+        return {**mine, "next": m.get("next") or "", "plain": False}
+    body = _paragraphs(fill(m.get("email") or "", w["name"]))
+    dear = f"Dear {w['name'].split()[0]}," if w["name"] else f"Dear {company} team,"
+    return {"subject": fill(m.get("subject") or "", w["name"]), "email": re.sub(r"^\s*Hi\b[^,\n]{0,40},\s*", dear + "\n\n", body),
+            "note": fill(m.get("linkedin") or "", w["name"]), "next": m.get("next") or "", "plain": bool(m.get("plain"))}
+
+
+def fill(text: str, name: str) -> str:
+    first = name.split()[0] if name else ""
+    return re.sub(r"\bHi \[name\],", f"Hi {first}," if first else "Hi,", text).replace("[name]", first or "there")
+
+
+# ---------------- Hunter: a published address when the website shows none (your own key, only when you ask) ----------------
+def profile(url: str) -> str:
+    """The handle in a LinkedIn profile link you pasted. The link itself is never opened."""
+    m = re.match(r"^\s*(?:https?://)?(?:[a-z]{2,3}\.)?linkedin\.com/in/([^/?#\s]+)", url or "", re.I)
+    if not m:
+        raise ValueError("Paste the link of a LinkedIn profile. It looks like linkedin.com/in/their-name.")
+    return unquote(m.group(1))
+
+
+def typed_email(text: str) -> str:
+    """An address you pasted in, checked for shape only."""
+    text = text.strip().removeprefix("mailto:").strip().lower()
+    if not re.fullmatch(r"[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}", text):
+        raise ValueError("That doesn't look like an email address.")
+    return text
+
+
+def save_email(contact_id: int, email: str, linkedin: str = "") -> None:
+    """An address you looked up yourself, for example with Mailmeteor. It's marked as yours, because nobody saw it on a public page. Empty takes it off again."""
+    email, handle = typed_email(email) if email.strip() else "", profile(linkedin) if linkedin.strip() else ""
+    with db.session_scope() as s:
+        c = s.get(Contact, contact_id)
+        if email and s.get(Lead, c.lead_id).refuses:
+            raise ValueError("This company says it doesn't want unsolicited messages.")
+        w = {**who(c), "email": email, "by_hand": bool(email)}
+        c.who_enc = secrets.encrypt(json.dumps({**w, "linkedin": handle} if handle else w))
+
+
+def _hunter(path: str, params: dict) -> dict:
+    key = secrets.get("hunter_api_key")
+    if not key:
+        raise ValueError("This needs your own free Hunter key: Settings → API keys → Networking.")
+    try:
+        r = httpx.get(f"https://api.hunter.io/v2/{path}", params=params, headers={"X-API-KEY": key}, timeout=25)
+    except httpx.HTTPError as e:
+        raise ValueError("Hunter didn't answer. Try again later.") from e
+    if r.status_code == 404:
+        return {}
+    if r.status_code != 200:
+        raise ValueError({401: "Hunter refused the key. Check it in Settings.", 429: "Your Hunter lookups for this month are used up.",
+                          451: "This person asked Hunter not to share their address, so leave them be."}.get(r.status_code, f"Hunter couldn't look this up (error {r.status_code})."))
+    return r.json().get("data") or {}
+
+
+def _page(e: dict) -> str | None:
+    """The public page an address was seen on."""
+    return next((x["uri"] for x in e.get("sources") or [] if x.get("uri") and "linkedin.com" not in x["uri"]), None)
+
+
+def find_email(handle: str = "", name: str = "", site: str | None = None, company: str = "") -> dict | None:
+    """One person's work address. Uses the lookup that returns only addresses seen on the web, never one guessed from a pattern."""
+    p = {"linkedin_handle": handle, "full_name": name if " " in name else "", "domain": domain(site) if site else "", "company": "" if site else company}
+    d = _hunter("email-finder/found", {k: v for k, v in p.items() if v})
+    if not d.get("email") or not _page(d):
+        return None
+    return {"name": f"{d.get('first_name') or ''} {d.get('last_name') or ''}".strip() or name, "email": d["email"], "role": d.get("position") or "",
+            "company": d.get("company") or company, "site": website(d.get("domain")), "source_url": _page(d)}
+
+
+def look_up(contact_id: int, linkedin: str = "") -> dict:
+    """The address for someone on the list: by their LinkedIn link, by name, or whoever fits best when nobody is named."""
+    handle = profile(linkedin) if linkedin.strip() else ""
+    with db.session_scope() as s:
+        c = s.get(Contact, contact_id)
+        lead = s.get(Lead, c.lead_id)
+        if lead.refuses:
+            raise ValueError("This company says it doesn't want unsolicited messages.")
+        site, company, mode, name = lead.website, lead.name, c.mode, who(c)["name"]
+    if handle or " " in name:
+        hit = find_email(handle, name, site, company)
+    else:
+        d = _hunter("domain-search", {**({"domain": domain(site)} if site else {"company": company}), "limit": 10, "type": "personal"})
+        rows = [e for e in d.get("emails") or [] if _page(e) and e.get("first_name")]
+        e = min(rows, key=lambda e: _seniority(e.get("position") or "", mode), default=None)
+        hit = e and {"name": f"{e['first_name']} {e.get('last_name') or ''}".strip(), "email": e["value"], "role": e.get("position") or "", "source_url": _page(e)}
+    with db.session_scope() as s:
+        c = s.get(Contact, contact_id)
+        w = who(c)
+        if handle:
+            w["linkedin"] = handle
+        if hit:
+            w = {**w, "name": w["name"] or hit["name"], "email": hit["email"], "by_hand": False}
+            c.source_url, c.kind = hit["source_url"], "person"
+            c.role = hit["role"][:120] or (c.role if name else "")
+        c.who_enc = secrets.encrypt(json.dumps(w))
+    return {"found": bool(hit)}
+
+
+def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "", now: datetime | None = None) -> dict:
+    """Someone you found yourself: their LinkedIn link in, a draft out. Hunter is asked only when you have no address and a key is saved."""
+    handle, name, company = profile(linkedin), " ".join(name.split()), " ".join(company.split())
+    email = typed_email(email) if email.strip() else ""
+    if not (name and company) and (email or not secrets.get("hunter_api_key")):
+        raise ValueError("Fill in their name and company too, so the letter can be written.")
+    hit = None if email or not secrets.get("hunter_api_key") else find_email(handle, name, None, company)
+    if not hit and not (name and company):
+        raise ValueError("Hunter has no published address for this person. Fill in their name and company to get a LinkedIn note instead.")
+    p = hit or {"name": name, "email": email, "role": "", "company": company, "site": None, "source_url": None}
+    company = company or p["company"] or domain(p["site"])
+    if not norm_company(company):
+        raise ValueError("Hunter found the person but not their company. Fill in the company and try again.")
+    with db.session_scope() as s:
+        lead = s.execute(select(Lead).where(Lead.norm_name == norm_company(company))).scalar_one_or_none()
+        if lead and lead.status == "no":
+            raise ValueError(f"Someone at {lead.name} said no, so that company stays off your list.")
+        site = (lead.website if lead else None) or p["site"]
+        about = lead.what if lead else None
+    seen = _safe_look(company, site, mode) if site and not about else {}
+    with db.session_scope() as s:
+        lead = s.execute(select(Lead).where(Lead.norm_name == norm_company(company))).scalar_one_or_none()
+        if not lead:
+            lead = Lead(norm_name=norm_company(company), name=company[:200], mode=mode, source="Added by you", reasons=[])
+            s.add(lead)
+        lead.website, lead.what, lead.status = lead.website or site, lead.what or seen.get("desc"), "picked"
+        lead.refuses = bool(lead.refuses or seen.get("refuses"))
+        s.flush()
+        old = next((c for c in s.execute(select(Contact).where(Contact.lead_id == lead.id)).scalars() if who(c).get("linkedin") == handle or who(c)["name"].lower() == p["name"].lower()), None)
+        if old and old.status in ("sent", "replied", "no"):
+            raise ValueError("This person is already under Contacted.")
+        c = old or _contact(lead, {**p, "kind": "person"}, mode)
+        c.who_enc = secrets.encrypt(json.dumps({"name": p["name"], "email": p["email"], "linkedin": handle, "by_hand": bool(email)}))
+        c.mode, c.status, c.kind, c.role = mode, "new", "person", (p["role"] or c.role or "")[:120]
+        c.source_url, c.picked_on = p["source_url"] or c.source_url, (now or utcnow()).astimezone(TZ).date().isoformat()
+        s.add(c)
+        s.flush()
+        cid = c.id
+    write_messages([cid])
+    return {"id": cid, "found": bool(hit or email), "mode": mode}
+
+
+# ---------------- every morning ----------------
+def morning(now: datetime | None = None) -> dict | None:
+    """Between 7:00 and noon, once a day, for accounts that have used the page. Companies are refreshed every week."""
+    from .cron import _marks
+    now = now or utcnow()
+    local = now.astimezone(TZ)
+    if not 7 <= local.hour < 12:
+        return None
+    day = local.date().isoformat()
+    with db.session_scope() as s:
+        row, marks = _marks(s)
+        if marks.get("network") == day or not s.execute(select(Lead.id).limit(1)).first():
+            return None
+        waiting = dict(s.execute(select(Contact.mode, func.count()).where(Contact.status == "new", Contact.picked_on.is_not(None)).group_by(Contact.mode)).all())
+        row.value = {**marks, "network": day}
+        old = marks.get("network_found")
+    if not old or now - datetime.fromisoformat(old) > timedelta(days=7):
+        find_companies()
+        mark_found(now)
+    # people you haven't dealt with yet count, so unread drafts don't pile up (or cost anything)
+    want = {m: max(0, n - waiting.get(m, 0)) for m, n in DAILY.items()}
+    return prepare(want, now) if any(want.values()) else {"added": 0}
+
+
+def mark_found(now: datetime | None = None) -> None:
+    from .cron import _marks
+    with db.session_scope() as s:
+        row, marks = _marks(s)
+        row.value = {**marks, "network_found": (now or utcnow()).isoformat()}

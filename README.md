@@ -79,6 +79,14 @@ owner's Discord account can use the buttons, and every click is in the audit log
 - **Emails**: every morning the job emails in your Gmail are sorted into to do, interviews and tests, rejections, and confirmations, and linked to the
   job they are about. A confirmation marks the job Applied, an invitation moves it forward and adds its deadline, and a rejection waits for you to close it.
   Sorted by fixed rules, not AI. See [Gmail](#gmail-settings--api-keys--email).
+- **Network**: people worth writing to, each with a short draft. **Near me** aims at a coffee and a small piece of work, **Remote** at one question.
+  You copy the draft and send it yourself; nothing is sent from Job Radar, and LinkedIn is only a search link you open. At most 10 new people a day.
+  Company websites are read only where their robots.txt allows it, the page that shows an address is saved with it, sites that refuse unsolicited messages get
+  no email draft, and names and addresses are encrypted and never go to the AI. With your own [Hunter](https://hunter.io)
+  key, a LinkedIn link you paste is turned into a work email that is published on the web (never a guessed one). Without a key, look the person up by hand on
+  [Mailmeteor](https://mailmeteor.com/tools/linkedin-email-finder) and paste the address in. Emails copy as a formatted letter.
+  Company lists: [Mississauga](https://data.mississauga.ca) and [Brampton](https://geohub.brampton.ca) open data, York Region ("Contains public sector information
+  made available under The Regional Municipality of York's Open Data Licence"), and Hacker News "Who is hiring?".
 - **Resume Studio**: a content bank set up from your finished .tex (upload it). Older resumes become candidates that you approve or
   reject. Tailoring uses approved bullets only. AI rewrites must pass a claim checker and your approval. The output uses your own LaTeX
   template and is checked: one page, fill, text layer and your check_resume.py. Then you review a diff, and the version is frozen.
