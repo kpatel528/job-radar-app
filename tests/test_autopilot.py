@@ -146,6 +146,20 @@ def test_every_studio_resume_is_listed_newest_version_only(ext):
     assert [r["id"] for r in ext.get("/api/ext/resumes").json()["resumes"]] == [other, new]  # same file name, different jobs: both kept
 
 
+def test_the_queue_says_which_jobs_have_a_resume(ext):
+    studio, noted, two_pages, none = _job(title="Data Intern A"), _job(title="Data Intern B"), _job(title="Data Intern C"), _job(title="Data Intern D")
+    with db.session_scope() as s:
+        for jid, pages in ((studio, 1), (noted, 1), (two_pages, 2)):
+            tex = Document(kind="resume_tex", name="t.tex", meta={"job_id": jid} if jid != noted else {})
+            s.add(tex)
+            s.flush()
+            s.add(Document(kind="resume", name="r.pdf", sha256="x", meta={"tex_doc_id": tex.id, "checks": {"pages": pages}}))
+            if jid != studio:
+                s.get(Job, jid).auto_resume_id = tex.id
+    got = {j["id"]: j["built"] for j in ext.get("/api/ext/queue").json()["jobs"]}
+    assert got == {studio: True, noted: True, two_pages: False, none: False}
+
+
 def test_extension_cannot_download_other_documents(ext):
     with db.session_scope() as s:
         t = documents.store(s, "transcript", "t.pdf", b"%PDF-secret").id

@@ -252,6 +252,7 @@ function badges(j, full = false) {
   if (j.stage) b += `<span class="badge b-ok">${esc(j.stage)}</span>`;
   if (full && j.priority === "High") b += `<span class="badge b-High">High priority</span>`;
   for (const f of j.flags || []) b += `<span class="badge ${f.includes("scam") || f === "Suspicious" ? "b-no" : ""}">${esc(f)}</span>`;
+  if (j.resume_id) b += `<span class="badge b-ok">Resume ready</span>`;
   if (j.reopened) b += `<span class="badge">Reopened</span>`;
   if (j.watchlist) b += `<span class="badge b-violet">Watchlist</span>`;
   if (j.deadline) b += `<span class="badge b-unclear">Closes ${esc(j.deadline)}</span>`;
@@ -1304,14 +1305,29 @@ settingsTabs.security = async (el) => {
 
 // ---------------- Browser extension ----------------
 settingsTabs.extension = async (el, key = "") => {
-  const st = await api("/api/extension");
+  const [st, ad] = await Promise.all([api("/api/extension"), api("/api/advance")]), t = ad.today;
+  const made = `${t.built} ${t.built === 1 ? "resume" : "resumes"} made today${t.cost ? ` for $${t.cost.toFixed(2)}` : ""}`;
   el.innerHTML = `<div class="card"><h2>Connect the job form extension</h2>
       <p class="small">The extension reads your apply list, has Resume Studio build a resume for each job, fills the form and stops before Submit. It uses its own key, which can't open your settings, API keys or documents.</p>
       <p class="small">${st.connected ? `<span class="dot ok"></span> A key is active since ${fmtDate(st.since)}.` : `<span class="dot"></span> Not connected yet.`}</p>
       ${key ? `<label class="field"><span>Your key. It is shown only once: copy it, open the extension's “My details” page and paste it under “Job Radar”.</span><input id="exKey" readonly value="${esc(key)}"></label>` : ""}
       <div class="actionbar">${key ? `<button class="primary" id="exCopy">Copy key</button>` : `<button class="primary" id="exNew">${st.connected ? "Make a new key" : "Make a key"}</button>`}
         ${st.connected ? `<button class="danger" id="exOff">Disconnect</button>` : ""}</div>
-      ${st.connected && !key ? `<p class="tiny muted">A new key replaces the old one straight away.</p>` : ""}</div>`;
+      ${st.connected && !key ? `<p class="tiny muted">A new key replaces the old one straight away.</p>` : ""}</div>
+    <div class="card"><h2>Resumes made in advance</h2>
+      <p class="small">Every hour, ${state.me.cloud ? "even with your computer off, " : ""}Job Radar makes the resume for jobs posted in the last 24 hours, best match first. It needs the whole job description. Where it can't read that, the resume is made when you open the job with the extension.</p>
+      <label class="check"><input type="checkbox" id="adOn" ${ad.on ? "checked" : ""}> Make resumes in advance</label>
+      <label class="field" style="max-width:220px"><span>Most in one day</span><input id="adMost" type="number" min="1" max="60" value="${N(ad.most)}"></label>
+      <div class="actionbar"><button class="primary" id="adSave">Save</button></div>
+      <p class="small">${esc(made)}. ${ad.on ? `${N(ad.waiting)} waiting. ${N(t.no_text)} had no full description to read.` : "Switched off."}</p>
+      <p class="tiny muted">Today's limit is about $${ad.share.toFixed(2)}: an even share of what's left of this month's AI budget. Change the budget under Scoring & budget.</p></div>
+    ${state.me.cloud ? `<div class="card"><h2>Works while your computer is off</h2><ul class="small">
+      <li>Job search at ${esc(ad.searches.join(" and "))}</li>${ad.sheets.length ? `<li>Job sheets at ${esc(ad.sheets.join(" and "))}</li>` : ""}
+      <li>Job emails, if Gmail is connected, and the Network page every morning</li><li>Reminders, and replies to your networking emails, every hour</li><li>Resumes in advance, every hour</li></ul>
+      <p class="tiny muted">Times are Toronto time and can be up to an hour late.${ad.last_tick ? ` Last check: ${esc(fmtDate(ad.last_tick))}.` : ""}</p></div>` : ""}`;
+  $("#adSave").onclick = async () => {
+    try { await api("/api/advance", { method: "PUT", body: JSON.stringify({ on: $("#adOn").checked, most: +$("#adMost").value || 1 }) }); } catch (x) { return toast(x.message, "err"); }
+    toast("Saved", "ok"); settingsTabs.extension(el); };
   if ($("#exCopy")) $("#exCopy").onclick = () => { navigator.clipboard.writeText(key); toast("Copied", "ok"); };
   if ($("#exNew")) $("#exNew").onclick = async () => { if (st.connected && !confirm("Replace the key the extension uses now?")) return; settingsTabs.extension(el, (await api("/api/extension/key", { method: "POST" })).key); };
   if ($("#exOff")) $("#exOff").onclick = async () => { await api("/api/extension/key", { method: "DELETE" }); toast("Disconnected"); settingsTabs.extension(el); };
@@ -1422,7 +1438,7 @@ async function openJob(id) {
       <div class="actionbar">
         ${j.stage ? (j.application_id ? `<button data-do="openApp" data-a="${j.application_id}">Open in pipeline</button>` : "") : `<button class="primary" data-do="act" data-a="${j.id}" data-b="save">Save to pipeline</button>`}
         <a class="btn" href="${esc(j.apply_url)}" target="_blank" rel="noopener">Open posting ${icon("ext", 14)}</a>
-        <button data-do="tailorFor" data-a="${j.id}">Tailor resume</button><button data-do="coverFor" data-a="${j.id}">Cover letter</button>
+        ${j.resume_pdf ? `<a class="btn" href="/api/documents/${N(j.resume_pdf)}/file" target="_blank" rel="noopener">Open its resume</a>` : ""}<button data-do="tailorFor" data-a="${j.id}">${j.resume_pdf ? "Make another" : "Tailor resume"}</button><button data-do="coverFor" data-a="${j.id}">Cover letter</button>
         <button data-do="prep" data-a="${j.id}">Prep</button>
         <button data-do="act" data-a="${j.id}" data-b="already-applied">Already applied</button>
         ${j.dismissed ? `<button data-do="act" data-a="${j.id}" data-b="restore">Put back</button>` : `<button class="danger" data-do="act" data-a="${j.id}" data-b="dismiss">Dismiss</button>`}</div></div>

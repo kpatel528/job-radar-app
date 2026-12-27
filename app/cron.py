@@ -2,6 +2,7 @@
 hours of the day; each tick works out what is due, so a late or doubled call is harmless."""
 from __future__ import annotations
 
+import time
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -116,8 +117,12 @@ def emails_due(now: datetime | None = None, force: bool = False) -> dict | None:
 
 
 def tick(now: datetime | None = None, run_searches: bool = True) -> dict:
-    """One tick for every active account (the owner first). One account's failure never stops the others."""
+    """One tick for every active account (the owner first). One account's failure never stops the others.
+    Whatever is left of the 300 seconds a request may take goes to making resumes in advance."""
+    from . import advance
     from .models import User
+
+    stop_at = time.monotonic() + 280
 
     with db.session_scope() as s:
         uids = [tenancy.OWNER] + [u for u in s.execute(select(User.id).where(User.id != tenancy.OWNER,
@@ -131,6 +136,14 @@ def tick(now: datetime | None = None, run_searches: bool = True) -> dict:
                 out[str(uid)] = _tick_one(now, run_searches)
             except Exception as e:  # noqa: BLE001
                 out[str(uid)] = {"error": str(e)[:200]}
+    for uid in uids if run_searches else []:
+        with tenancy.acting_as(uid):
+            try:
+                made = advance.build(stop_at, now)
+            except Exception as e:  # noqa: BLE001
+                made = {"error": type(e).__name__}
+            if made:
+                out[str(uid)]["resumes"] = made
     return out if len(uids) > 1 else out[str(tenancy.OWNER)]
 
 

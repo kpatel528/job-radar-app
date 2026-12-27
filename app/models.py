@@ -123,6 +123,8 @@ class Job(Base):
     auto_note: Mapped[str | None] = mapped_column(String, nullable=True)
     auto_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     auto_resume_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ahead_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # app/advance.py last tried this job
+    ahead_note: Mapped[str | None] = mapped_column(String, nullable=True)
     sources: Mapped[list[JobSource]] = relationship(back_populates="job", cascade="all, delete-orphan", lazy="selectin")
 
 

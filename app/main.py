@@ -19,9 +19,11 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import and_, false, func, or_, select
+from sqlalchemy.orm import object_session
 from starlette.concurrency import run_in_threadpool
 
 from . import (
+    advance,
     analytics,
     assist,
     autopilot,
@@ -81,6 +83,7 @@ app.add_exception_handler(RequestValidationError, security.validation_error)
 app.include_router(routes_extra.router)
 app.include_router(routes_studio.router)
 app.include_router(autopilot.router)
+app.include_router(advance.router)
 app.include_router(observability.router)
 app.include_router(routes_mail.router)
 app.include_router(routes_network.router)
@@ -169,6 +172,11 @@ def _disposition(kind: str, name: str) -> str:
     return f"{kind}; filename=\"{plain}\"; filename*=UTF-8''{quote(name[:150], safe='')}"
 
 
+def _resume_pdf(j: Job) -> int | None:
+    pdf = autopilot._built(object_session(j), j.id)[1] if j.auto_resume_id else None
+    return pdf.id if pdf else None
+
+
 def job_out(j: Job, full: bool = False) -> dict:
     d = {"id": j.id, "title": j.title, "company": j.company.name, "watchlist": j.company.watchlist, "locations": j.locations,
          "employment_type": j.employment_type, "term": j.term, "posted_at": _iso(j.posted_at), "first_seen_at": _iso(j.first_seen_at),
@@ -176,11 +184,11 @@ def job_out(j: Job, full: bool = False) -> dict:
          "relevance": j.relevance, "eligibility": j.eligibility, "eligibility_reasons": j.eligibility_reasons, "priority": j.priority,
          "flags": j.flags, "international": j.international, "reopened": j.reopened, "dismissed": j.dismissed,
          "top_pick_run_id": j.top_pick_run_id, "is_new": j.is_new, "status": j.status, "verified_source": j.verified_source,
-         "sources": [x.source_key for x in j.sources],
+         "sources": [x.source_key for x in j.sources], "resume_id": j.auto_resume_id,
          "linkedin": any(x.source_key == "theirstack:linkedin" or "linkedin.com/" in (x.source_url or "") for x in j.sources)}
     if full:
         d.update({"description": j.description, "breakdown": j.breakdown, "explanation": j.explanation, "extraction": j.extraction,
-                  "sponsorship": j.sponsorship, "source_links": [{"source": x.source_key, "url": security.web_url(x.source_url)} for x in j.sources]})
+                  "sponsorship": j.sponsorship, "resume_pdf": _resume_pdf(j), "source_links": [{"source": x.source_key, "url": security.web_url(x.source_url)} for x in j.sources]})
     return d
 
 

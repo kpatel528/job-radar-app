@@ -7,7 +7,7 @@ Your private job-search workspace. It runs two ways, from the same code:
 | Address | http://127.0.0.1:8765 (this Mac only) | https://job-radar-….vercel.app (password login) |
 | Database | SQLite file in `data/` | Postgres (Neon free plan) |
 | API keys | macOS Keychain | database, encrypted with `JR_MASTER_KEY` |
-| Schedule | built-in, while the Mac is awake | Vercel Cron (checks every hour; runs searches at 11:00 and 18:00 Toronto) |
+| Schedule | built-in, while the Mac is awake | Vercel Cron (checks every hour; runs searches at 11:00 and 18:00 Toronto, then uses the time left to make resumes in advance, `app/advance.py`) |
 | Job emails | 7:00 | between 7:00 and 8:00 Toronto |
 | Discord button clicks | gateway connection (no public URL needed) | Interactions Endpoint URL |
 | Resume PDFs | pdfLaTeX | bundled Tectonic (`vendor/tectonic/`, re-create with `scripts/fetch_tectonic.sh`; check with `GET /api/cron/latex-check` + cron secret) |

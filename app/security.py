@@ -154,9 +154,10 @@ def _public_ip(host: str, port: int) -> str:
     return sorted(found, key=lambda x: ":" in x)[0]  # prefer IPv4
 
 
-def fetch_public(url: str, headers: dict, timeout: float = 20, max_bytes: int = 1_000_000, hops: int = 5, client: httpx.Client | None = None) -> tuple[int, str]:
+def fetch_public(url: str, headers: dict, timeout: float = 20, max_bytes: int = 1_000_000, hops: int = 5, client: httpx.Client | None = None,
+                 check=None) -> tuple[int, str]:
     """GET a public web page: (status, text). Every redirect is checked again, and the connection goes to the exact address that
-    was checked, so a name can't change its answer in between."""
+    was checked, so a name can't change its answer in between. `check(url)` may refuse any address on the way."""
     own = client or httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False)
     try:
         for _ in range(hops + 1):
@@ -166,6 +167,8 @@ def fetch_public(url: str, headers: dict, timeout: float = 20, max_bytes: int = 
             port = u.port or (443 if u.scheme == "https" else 80)
             if port not in (80, 443):
                 raise BlockedAddress("unusual port")
+            if check and not check(url):
+                raise BlockedAddress("this page is left alone")
             ip = _public_ip(u.hostname, port)
             pinned = httpx.URL(url).copy_with(host=ip)
             with own.stream("GET", pinned, headers={**headers, "Host": u.hostname}, extensions={"sni_hostname": u.hostname}) as r:

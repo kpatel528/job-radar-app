@@ -106,23 +106,28 @@ def _sheet_times() -> list[str]:
         return st["sheet_sync"]["times"] if st.get("public_sheet", True) else []
 
 
+def listed(now: datetime):
+    """The jobs that belong on the apply list."""
+    busy = select(Application.job_id).where(or_(Application.applied_at.is_not(None), Application.archived.is_(True),
+                                                Application.stage.not_in(["Saved", "Preparing", "Ready to apply"])))
+    return select(Job).where(Job.dismissed.is_(False), Job.status == "open", Job.eligibility.in_(["ok", "unclear"]), Job.apply_url.is_not(None),
+                             Job.id.not_in(busy), or_(Job.auto_state.is_(None), Job.auto_state.in_(["needs", "ready", "error"])),
+                             or_(Job.deadline.is_(None), Job.deadline >= now.date().isoformat()))
+
+
 @router.get(PREFIX + "queue")
 def queue(limit: int = 60, abroad: bool = False, order: str = "best"):
     """Open jobs that fit, aren't applied to, and weren't already finished or set aside. Canada first, best match first;
     order=newest puts the latest posted first (by when it was found, if no date is given), so a long list never leaves out a fresh job."""
-    today = datetime.now(timezone.utc).date().isoformat()
     with db.session_scope() as s:
-        busy = select(Application.job_id).where(or_(Application.applied_at.is_not(None), Application.archived.is_(True),
-                                                    Application.stage.not_in(["Saved", "Preparing", "Ready to apply"])))
-        stmt = select(Job).where(Job.dismissed.is_(False), Job.status == "open", Job.eligibility.in_(["ok", "unclear"]), Job.apply_url.is_not(None),
-                                 Job.id.not_in(busy), or_(Job.auto_state.is_(None), Job.auto_state.in_(["needs", "ready", "error"])),
-                                 or_(Job.deadline.is_(None), Job.deadline >= today))
+        stmt = listed(datetime.now(timezone.utc))
         if not abroad:
             stmt = stmt.where(Job.international.is_(False))
         newest = [func.coalesce(Job.posted_at, Job.first_seen_at).desc()] if order == "newest" else []
         rows = s.execute(stmt.order_by(*newest, Job.international, (Job.eligibility == "ok").desc(), Job.relevance.desc().nulls_last(),
                                        Job.first_seen_at.desc()).limit(max(1, min(limit, 1000)))).scalars().all()
-        return {"jobs": [_row(j) for j in rows]}
+        by_job, texs = _with_resume(s)
+        return {"jobs": [dict(_row(j), built=j.id in by_job or j.auto_resume_id in texs) for j in rows]}
 
 
 @router.get(PREFIX + "report")
@@ -178,7 +183,17 @@ def _built(s, job_id: int) -> tuple[Document | None, Document | None]:
         tex = s.get(Document, m["tex_doc_id"]) if m.get("tex_doc_id") else None
         if tex and (tex.meta or {}).get("job_id") == job_id and (m.get("checks") or {}).get("pages") == 1:
             return tex, pdf
-    return None, None
+    j = s.get(Job, job_id)  # built long ago: go by the job's own note
+    tex = s.get(Document, j.auto_resume_id) if j and j.auto_resume_id else None
+    pdf = s.execute(select(Document).where(Document.kind == "resume", Document.sha256.is_not(None), Document.id > tex.id).order_by(Document.id).limit(1)).scalar() if tex else None
+    return (tex, pdf) if pdf and (pdf.meta or {}).get("tex_doc_id") == tex.id and ((pdf.meta or {}).get("checks") or {}).get("pages") == 1 else (None, None)
+
+
+def _with_resume(s) -> tuple[set[int], set[int]]:
+    """The jobs that have a resume `_built` would hand back, for a whole list at once: (job ids, ids of the .tex behind each)."""
+    good = {m["tex_doc_id"] for (m,) in s.execute(select(Document.meta).where(Document.kind == "resume")) if (m or {}).get("tex_doc_id") and (m.get("checks") or {}).get("pages") == 1}
+    texs = {i: (m or {}).get("job_id") for i, m in s.execute(select(Document.id, Document.meta).where(Document.kind == "resume_tex")) if i in good}
+    return {j for j in texs.values() if j}, set(texs)
 
 
 @router.post(PREFIX + "resume")

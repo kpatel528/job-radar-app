@@ -22,6 +22,7 @@ DEFAULT_SETTINGS: dict = {
     "top_picks_max": 20,
     "schedule": {"main_runs": ["11:00", "18:00"], "international_run": "07:30", "skip_if_manual_within_min": 60},
     "sheet_sync": {"times": ["12:03", "18:00"]},  # copy new rows from the shared job sheets (Toronto time)
+    "advance": {"on": True, "most": 40},  # resumes made ahead of time for jobs posted in the last 24 hours; most: per day
     "email_sync": {"times": ["07:00"], "since": ""},  # read job emails from Gmail (Toronto time); since: first day to import, YYYY-MM-DD
     "freshness": {"first_run_hours": 24, "overlap_hours": 2, "max_age_hours": 24},  # jobs posted longer ago are never kept
     "network": {"address": "", "feeds": []},  # mailing address for the end of networking emails; Luma groups you follow
@@ -67,6 +68,7 @@ DEFAULT_SETTINGS: dict = {
 # Accounts other than the owner start from these (merged over DEFAULT_SETTINGS).
 NEW_USER_DEFAULTS: dict = {
     "employer_boards": [],          # the owner's hand-picked company boards
+    "advance": {"on": False, "most": 10},  # spends their own AI money, so they switch it on
     "public_sheet": False,          # shared job sheets (app/sources/registry.py)
 }
 
