@@ -714,7 +714,7 @@ const mailLink = (d) => {
 // ---------------- Network ----------------
 const NET_VIEWS = [["near", "Near me"], ["remote", "Remote"], ["contacted", "Contacted"], ["events", "Events"], ["results", "Results"]];
 const NET_GOAL = {
-  near: "Goal: meet in person. Write to a team lead or engineer, ask for 15 minutes near their office, and show something you've already built.",
+  near: "Goal: meet in person. One person per company. Write to a team lead or engineer, ask for 15 minutes near their office, and show something you've already built.",
   remote: "Goal: advice or a referral, not a meeting. Ask one question they can answer in two lines.",
   events: "Goal: meet people in person, then write to them the next day. One or two events a month is plenty.",
   results: "What happened to the messages you sent, and which kind gets more replies.",
@@ -765,11 +765,12 @@ function netCompany(c) {
   const row = (p) => `<div class="nopt"><div><div class="t">${esc(p.name || "Company inbox")} <span class="badge ${["poster", "lead", "engineer", "recruiter"].includes(p.reader) ? "b-ok" : p.reader === "top" ? "b-no" : ""}">${esc(p.label)}</span></div>
       <div class="small">${p.role && p.kind !== "inbox" ? `${esc(p.role)}. ` : ""}<span class="muted">${esc(p.why)}</span></div>
       <div class="small">${p.email ? esc(p.email) : `<span class="muted">No published email</span>`}${/^https?:/.test(p.source_url || "") ? ` <a href="${esc(p.source_url)}" target="_blank" rel="noopener">${p.email ? "where it's published" : "where they're named"}</a>` : ""}</div></div>
-    ${["sent", "replied", "bounced"].includes(p.status) ? `<span class="small muted">Already contacted</span>` : p.status === "no" ? `<span class="small muted">Said no</span>` : p.listed ? `<span class="small muted">On your list</span>` : `<button class="${p.reader === "top" ? "" : "primary"}" data-do="netChoose" data-a="${p.id}">Write to them</button>`}</div>`;
+    ${["sent", "replied", "bounced"].includes(p.status) ? `<span class="small muted">Already contacted</span>` : p.status === "no" ? `<span class="small muted">Said no</span>` : p.listed ? `<span class="small muted">On your list</span>` : `<button class="${p.reader === "top" || c.wrote ? "" : "primary"}" data-do="netChoose" data-a="${p.id}">Write to them</button>`}</div>`;
   return `<section class="card ncard" aria-label="People at ${esc(c.name)}"><div class="nchead"><div><h2>${esc(c.name)}</h2><p class="small muted">${site ? `<a href="${esc(c.website)}" target="_blank" rel="noopener">${esc(site)}</a>` : "No website yet"}${c.town ? `, ${esc(c.town)}` : ""}${c.guessed ? ". Found by name, so check it's the right company." : ""}</p></div>
       <button class="ghost" data-do="netClose">Close</button></div>
     ${c.about ? `<p class="small">${esc(c.about)}</p>` : ""}
     ${c.refuses ? `<div class="banner">Their site says no unsolicited messages, so no emails are shown. A LinkedIn note is still fine.</div>` : ""}
+    ${c.wrote ? `<div class="banner">You already wrote to ${esc(c.wrote.name)} here${c.wrote.on ? ` on ${netDay(c.wrote.on)}` : ""}. Wait for an answer before you write to someone else.</div>` : ""}
     ${NET_STATE[c.state] ? `<p class="why">${NET_STATE[c.state]}</p>` : ""}
     ${c.people.length ? `<label class="small ncmode">What to ask for <select id="ncMode"><option value="near" ${c.ask !== "remote" ? "selected" : ""}>A short meeting near them</option><option value="remote" ${c.ask === "remote" ? "selected" : ""}>An answer to one question</option></select></label><div class="nopts">${c.people.map(row).join("")}</div>` : ""}
     ${!NET_STATE[c.state] && !named.some((p) => p.reader !== "top") ? `<p class="why">${named.length ? "Their website names only the people at the top." : "Their website names nobody to write to."} Look for a manager or engineer on LinkedIn instead.</p>` : ""}
@@ -830,6 +831,7 @@ function netRow(p) {
   const m = p.message, canMail = p.email && !p.refuses, show = p.show || (canMail ? "email" : "note"), words = (show === "email" ? m.email : m.note).trim();
   const src = p.source_url && /^https?:/.test(p.source_url) ? `<a href="${esc(p.source_url)}" target="_blank" rel="noopener">where it's published</a>` : "";
   return `<article class="nrow" id="np${p.id}"><div class="nwho">${netWho(p)}
+      ${p.wrote ? `<p class="small why">You already wrote to ${esc(p.wrote.name)} at this company${p.wrote.on ? ` on ${netDay(p.wrote.on)}` : ""}.</p>` : ""}
       ${p.rarely ? `<p class="small why">People at the top rarely answer. Someone closer to the team is a better bet.</p>` : ""}
       <p class="small"><button class="sm" data-do="netSearch" data-a="${esc(p.company)}">Find someone else there</button></p>
       <ul class="small nwhy">${p.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>

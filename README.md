@@ -82,8 +82,9 @@ owner's Discord account can use the buttons, and every click is in the audit log
 - **Network**: people worth writing to, each with a short draft. **Near me** aims at a coffee and showing something you already built, **Remote** at one question.
   Search a company to see who its website names, the likeliest to answer first (team leads, engineers and recruiters; a CEO or owner is never picked for you), or
   add someone you found by name and position. The letter is written for that position.
-  Send a letter from your own Gmail with one click, or copy it. Nothing leaves without that click, and LinkedIn is only a link you open. At most 10 new
-  people a day. Every hour Job Radar looks in Gmail for replies and letters that didn't arrive (it keeps that there is one, not what it says), and reminds you
+  Send a letter from your own Gmail with one click, or copy it. Nothing leaves without that click, and LinkedIn is only a link you open. Job Radar picks
+  at most 10 new people a day and sends at most 10 first letters a day; people you add or choose yourself are never refused.
+  Once you write to someone, nobody else at that company is suggested. Every hour Job Radar looks in Gmail for replies and letters that didn't arrive (it keeps that there is one, not what it says), and reminds you
   to follow up after 5 days and once more 7 days later. A reply stops the reminders; a no is final.
   **Events** lists tech and career events around Toronto from calendars published for subscribing ([Luma](https://help.luma.com/p/ical-syncing) feeds, plus any group
   you follow) and the Toronto Public Library's open data. You register yourself; Job Radar reminds you the day before and, the day after, to write to the people you

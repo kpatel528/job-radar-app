@@ -35,7 +35,7 @@ from .settings_store import get_settings
 
 log = logging.getLogger("jobradar.network")
 UA = {"User-Agent": "JobRadar/1.0 (personal job tracker)", "Accept": "text/html,application/xhtml+xml"}
-MAX_PER_DAY = 10  # new people a day, whatever button is pressed
+MAX_PER_DAY = 10  # people picked for you a day, and first letters sent a day. People you add or choose yourself are never refused.
 DAILY = {"near": 3, "remote": 2}
 
 # ---------------- places ----------------
@@ -585,7 +585,7 @@ def people_on(page: _Page, company: str, team_page: bool) -> list[dict]:
 
 
 # Who is likely to answer a student, best first. A manager or engineer reads their own mail and can bring someone in; a CEO rarely answers.
-_TECH_ROLE = r"eng|dev|tech|data|software|product|platform|infrastructure|research|machine learning|\bai\b|\bml\b|\bit\b|\bqa\b"
+_TECH_ROLE = r"eng|delivery|dev|tech|data|software|product|platform|infrastructure|research|machine learning|\bai\b|\bml\b|\bit\b|\bqa\b"
 READERS = {
     "poster": ("Asked for messages", "Wrote the hiring post and asked people to write."),
     "lead": ("Best bet", "Leads a team, so they have a say in who joins it."),
@@ -765,6 +765,25 @@ def used_today(s, now: datetime) -> int:
     return s.execute(select(func.count()).select_from(Contact).where(Contact.picked_on == day)).scalar()
 
 
+def written_to(s) -> dict:
+    """The companies you wrote to, by id and by website (one company can be listed under two names), with who it was. A letter that bounced doesn't count."""
+    out: dict = {}
+    for c, lead in s.execute(select(Contact, Lead).join(Lead, Lead.id == Contact.lead_id).where(Contact.status.in_(("sent", "replied", "no"))).order_by(Contact.contacted_at)):
+        for k in (lead.id, domain(lead.website) if lead.website else None):
+            if k:
+                out[k] = {"id": c.id, "name": who(c)["name"] or "the company inbox", "on": c.contacted_at.isoformat() if c.contacted_at else None}
+    return out
+
+
+def wrote(done: dict, lead: Lead) -> dict | None:
+    return done.get(lead.id) or (done.get(domain(lead.website)) if lead.website else None)
+
+
+def yours(w: dict) -> bool:
+    """You chose or added this person yourself, so they are not a suggestion."""
+    return bool(w.get("own") or w.get("by_hand") or w.get("linkedin") or w.get("met"))
+
+
 _ORDER = {"person": 0, "inbox": 1}
 
 
@@ -776,10 +795,13 @@ def prepare(want: dict[str, int] | None = None, now: datetime | None = None) -> 
     with db.session_scope() as s:
         room = MAX_PER_DAY - used_today(s, now)
         plan = {}
+        # one person per company: none where someone is on your list already, or was written to, under any name
+        taken = {domain(w) for w in s.execute(select(Lead.website).where(Lead.status.in_(("picked", "no")), Lead.website.is_not(None))).scalars()} | {k for k in written_to(s) if isinstance(k, str)}
         for mode, n in want.items():
             n = min(n, room)
             room -= n
-            rows = s.execute(select(Lead).where(Lead.mode == mode, Lead.status == "new").order_by(Lead.score.desc()).limit(120)).scalars().all()
+            rows = s.execute(select(Lead).where(Lead.mode == mode, Lead.status == "new").order_by(Lead.score.desc()).limit(120 + len(taken))).scalars().all()
+            rows = [l for l in rows if not l.website or domain(l.website) not in taken]
             rows.sort(key=lambda l: (-(l.score // 5), hashlib.sha256(f"{day}{l.id}".encode()).hexdigest()))  # equal scores: a different order each day
             has: dict[int, int] = {}
             for i, kind in s.execute(select(Contact.lead_id, Contact.kind).where(Contact.lead_id.in_([l.id for l in rows]))):
@@ -819,8 +841,10 @@ def prepare(want: dict[str, int] | None = None, now: datetime | None = None) -> 
                         else:
                             later.append(i)
                         continue
-                    if got >= n:
+                    if got >= n or w and domain(w) in taken:
                         continue
+                    if w:
+                        taken.add(domain(w))
                     lead.status, first.picked_on = "picked", day
                     picked.append(first.id)
                     got += 1
@@ -1146,11 +1170,6 @@ def after_meeting(event: str) -> dict:
             "linkedin": f"Hi [name], it was good to meet you at {event[:80]}. [Say one thing you talked about.] I'd like to keep in touch.", "next": "", "plain": True}
 
 
-def _limit(s, now: datetime) -> None:
-    if used_today(s, now) >= MAX_PER_DAY:
-        raise ValueError(f"That's {MAX_PER_DAY} new people today, the daily limit. Write to these first; more tomorrow.")
-
-
 def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "", now: datetime | None = None, met: str = "", role: str = "", site: str = "") -> dict:
     """Someone you found yourself: who they are in, a letter for their job out. Their address comes from you, from the company's own website, or from Hunter when a key is saved."""
     now = now or utcnow()
@@ -1174,8 +1193,6 @@ def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "
         lead = s.execute(select(Lead).where(Lead.norm_name == norm_company(company))).scalar_one_or_none()
         if lead and lead.status == "no":
             raise ValueError(f"Someone at {lead.name} said no, so that company stays off your list.")
-        if not met:
-            _limit(s, now)
         site = typed or (lead.website if lead else None) or p["site"]
         known = "\n" in ((lead.what if lead else None) or "") and not typed
     site = site or (None if met else find_site(company))
@@ -1205,7 +1222,7 @@ def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "
         c = old or _contact(lead, {**p, "kind": "person"}, mode)
         had = who(old) if old else {}
         keep = not p["email"] and had.get("email")  # an address found earlier stays
-        c.who_enc = secrets.encrypt(json.dumps({"name": p["name"], "email": p["email"] or had.get("email") or "", "linkedin": handle or had.get("linkedin") or "",
+        c.who_enc = secrets.encrypt(json.dumps({"name": p["name"], "email": p["email"] or had.get("email") or "", "linkedin": handle or had.get("linkedin") or "", "own": True,
                                                 "by_hand": bool(had.get("by_hand")) if keep else bool(email) and not met, **({"met": met} if met else {})}))
         c.contacted_at = c.last_sent_at = c.channel = c.follow_ups = None
         c.mode, c.status, c.kind, c.role = mode, "new", "person", (role or p["role"] or c.role or "")[:120]
@@ -1318,14 +1335,14 @@ def search_company(company: str, site: str = "", mode: str = "near") -> dict:
 
 def options(s, lead: Lead) -> dict:
     """The people known at one company, the likeliest to answer first, and LinkedIn searches for you to open."""
-    people = []
+    people, before = [], wrote(written_to(s), lead)
     for c in s.execute(select(Contact).where(Contact.lead_id == lead.id, Contact.kind != "search").order_by(Contact.id)).scalars():
         w, k = who(c), reader(c.role, c.kind, c.source_url)
         label, why = READERS.get(k, ("Other work", "Works in another part of the company."))
         people.append({"id": c.id, "name": w["name"], "role": c.role or "", "kind": c.kind, "email": "" if lead.refuses else w["email"], "source_url": c.source_url, "reader": k, "label": label, "why": why,
-                       "rank": _seniority(c.role or "", lead.mode, c.kind, c.source_url), "status": c.status, "listed": bool(c.picked_on) and c.status != "skipped"})
+                       "rank": _seniority(c.role or "", lead.mode, c.kind, c.source_url), "status": c.status, "listed": bool(c.picked_on) and c.status != "skipped" and (not before or yours(w))})
     people.sort(key=lambda p: (p["rank"], not p["email"], p["name"]))
-    return {"id": lead.id, "name": lead.name, "website": lead.website, "town": lead.town, "mode": lead.mode, "about": (lead.what or "").split("\n")[0][:240], "hiring": lead.hiring, "refuses": lead.refuses,
+    return {"id": lead.id, "name": lead.name, "website": lead.website, "town": lead.town, "mode": lead.mode, "about": (lead.what or "").split("\n")[0][:240], "hiring": lead.hiring, "refuses": lead.refuses, "wrote": before,
             "people": people, "titles": [{"title": t, "url": search_link(lead.name, t, lead.mode)} for t in TITLES]}
 
 
@@ -1355,10 +1372,9 @@ def choose(contact_id: int, mode: str, now: datetime | None = None) -> dict:
             raise ValueError(f"Someone at {lead.name} said no, so that company stays off your list.")
         if c.status not in ("new", "skipped"):
             raise ValueError("This person is already under Contacted.")
-        if c.picked_on != day:
-            _limit(s, now)
         write = not c.message or c.mode != mode or bool(c.message.get("plain"))
         c.mode, c.status, c.picked_on, lead.status = mode, "new", day, "picked"
+        c.who_enc = secrets.encrypt(json.dumps({**who(c), "own": True}))
     return {"id": contact_id, "mode": mode, "cost": write_messages([contact_id]) if write else 0.0}
 
 
@@ -1375,7 +1391,8 @@ def morning(now: datetime | None = None) -> dict | None:
         row, marks = _marks(s)
         if marks.get("network") == day or not s.execute(select(Lead.id).limit(1)).first():
             return None
-        waiting = dict(s.execute(select(Contact.mode, func.count()).where(Contact.status == "new", Contact.picked_on.is_not(None)).group_by(Contact.mode)).all())
+        done = written_to(s)
+        waiting = Counter(c.mode for c, lead in s.execute(select(Contact, Lead).join(Lead, Lead.id == Contact.lead_id).where(Contact.status == "new", Contact.picked_on.is_not(None))) if yours(who(c)) or not wrote(done, lead))
         row.value = {**marks, "network": day}
         old = marks.get("network_found")
     if not old or now - datetime.fromisoformat(old) > timedelta(days=7):

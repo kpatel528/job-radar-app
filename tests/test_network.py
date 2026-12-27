@@ -181,7 +181,7 @@ def test_a_draft_that_makes_things_up_is_replaced(web, monkeypatch, email):
 def test_daily_limit_and_no_means_no(web, monkeypatch, client):
     ai(monkeypatch)
     for i in range(14):
-        lead(f"Fernway {i} Labs")
+        lead(f"Fernway {i} Labs", site=f"https://fernway{i}.test/")
     assert network.prepare({"near": 8}, NOW)["added"] == 8
     assert network.prepare({"near": 8}, NOW)["added"] == 2
     monkeypatch.setattr("app.routes_network.utcnow", lambda: NOW)
@@ -343,7 +343,7 @@ def test_someone_with_a_name_comes_before_an_inbox(web, monkeypatch):
     ai(monkeypatch)
     monkeypatch.setattr(network, "look_at", lambda name, site, mode: {"state": "ok", "people": [{"name": "", "kind": "inbox", "email": "info@a.test"}] if name == "Inbox Co"
                         else [{"name": "Mira Solberg", "kind": "person", "role": "Developer"}]})
-    a, _ = lead("Inbox Co"), lead("Person Co")
+    a, _ = lead("Inbox Co", site="https://inbox.test/"), lead("Person Co", site="https://person.test/")
     with db.session_scope() as s:
         s.get(Lead, a).score = 90
     network.prepare({"near": 1}, NOW)
@@ -422,7 +422,7 @@ def test_a_dull_draft_is_kept_when_the_second_try_is_worse(web, monkeypatch):
 @pytest.mark.parametrize("role,want", [
     ("Engineering Manager", "lead"), ("Manager, Software Development", "lead"), ("Lead Software Engineer", "lead"), ("Team Lead", "lead"), ("Data Science Manager", "lead"),
     ("Senior Developer", "engineer"), ("Technical Product Manager", "engineer"), ("VP and India Country Lead", "other"), ("Principal Engineer", "engineer"), ("Data Analyst", "engineer"), ("Campus Recruiter", "recruiter"), ("Talent Acquisition Manager", "recruiter"),
-    ("CTO", "senior"), ("VP Engineering", "senior"), ("Director of Data", "senior"), ("Vice President, Product", "senior"), ("CEO", "top"), ("Co-founder and CTO", "top"), ("President", "top"), ("Owner", "top"),
+    ("CTO", "senior"), ("VP Engineering", "senior"), ("Director of Data", "senior"), ("Director Project Delivery", "senior"), ("Vice President, Product", "senior"), ("CEO", "top"), ("Co-founder and CTO", "top"), ("President", "top"), ("Owner", "top"),
     ("Managing Partner", "top"), ("Chief Financial Officer", "top"), ("Product Owner", "other"), ("Business Development Manager", "other"), ("Sales Manager", "other"), ("Office Manager", "other"), ("", "unknown")])
 def test_who_is_likely_to_answer(role, want):
     assert network.reader(role) == want
@@ -471,15 +471,14 @@ def test_searching_never_fills_the_morning_list(web, monkeypatch, client):
     assert client.post("/api/network/search", json={"company": "Quill", "website": "other.test"}).json()["people"] == []  # the first website was someone else's
 
 
-def test_the_daily_limit_covers_people_you_choose(web, monkeypatch, client):
+def test_the_daily_limit_never_blocks_your_own_choice(web, monkeypatch, client):
     ai(monkeypatch)
     monkeypatch.setattr(network, "MAX_PER_DAY", 1)
     lead()
-    a, b, _ = client.post("/api/network/search", json={"company": "Fernway"}).json()["people"]
-    assert client.post(f"/api/network/{a['id']}/choose", json={"mode": "near"}).status_code == 200
-    r = client.post(f"/api/network/{b['id']}/choose", json={"mode": "near"})
-    assert r.status_code == 400 and "daily limit" in r.json()["detail"]
-    assert client.post("/api/network/linkedin", json={"name": "Joel Hart", "company": "Quill", "role": "Developer"}).status_code == 400
+    for p in client.post("/api/network/search", json={"company": "Fernway"}).json()["people"][:2]:
+        assert client.post(f"/api/network/{p['id']}/choose", json={"mode": "near"}).status_code == 200
+    assert client.post("/api/network/linkedin", json={"name": "Joel Hart", "company": "Quill", "role": "Developer"}).status_code == 200
+    assert client.post("/api/network/people", json={"mode": "near"}).status_code == 429  # what Job Radar picks is still limited
 
 
 def test_someone_you_found_with_name_and_position(web, monkeypatch, client):
@@ -530,3 +529,44 @@ def test_find_site_checks_that_the_page_names_the_company(monkeypatch):
     monkeypatch.setattr(network, "_get_json", lambda *a: {"results": {"bindings": [{"site": {"value": "http://fernway.io/en"}}]}})
     pages["fernway.io"] = "<title>Fernway</title>"
     assert network.find_site("Fernway") == "https://fernway.io/"
+
+
+def test_one_person_per_company_once_you_wrote(web, monkeypatch, client):
+    ai(monkeypatch)
+    lead()
+    network.prepare({"near": 1}, NOW)  # suggests Tomas
+    r = client.post("/api/network/linkedin", json={"name": "Joel Hart", "role": "Engineering Manager", "company": "Fernway"}).json()
+
+    def names():
+        return [p["name"] for p in client.get("/api/network").json()["people"] if p["status"] == "new"]
+    assert names() == ["Joel Hart", "Tomas Reyes"] or names() == ["Tomas Reyes", "Joel Hart"]
+    client.post(f"/api/network/{r['id']}/status", json={"status": "sent", "channel": "email"})
+    assert names() == []
+    lead(name="Fernway Technologies Group")  # the same website under another name
+    assert network.prepare({"near": 5}, NOW)["added"] == 0
+    found = client.post("/api/network/search", json={"company": "Fernway"}).json()
+    assert found["wrote"]["name"] == "Joel Hart"
+    assert not next(p for p in found["people"] if p["name"] == "Tomas Reyes")["listed"]  # hidden, so it can be chosen again
+    ceo = next(p for p in found["people"] if p["reader"] == "top")
+    client.post(f"/api/network/{ceo['id']}/choose", json={"mode": "near"})  # your own choice is kept, with a reminder
+    p = [p for p in client.get("/api/network").json()["people"] if p["status"] == "new"]
+    assert [x["name"] for x in p] == ["Mira Solberg"] and p[0]["wrote"]["name"] == "Joel Hart"
+    client.post(f"/api/network/{ceo['id']}/status", json={"status": "skipped"})
+    client.post(f"/api/network/{r['id']}/status", json={"status": "new"})  # undo: the suggestion comes back
+    assert "Tomas Reyes" in names()
+
+
+def test_a_bounced_letter_does_not_close_the_company(web, monkeypatch, client):
+    ai(monkeypatch)
+    lead()
+    network.prepare({"near": 1}, NOW)
+    with db.session_scope() as s:
+        s.execute(select(Contact).where(Contact.picked_on.is_(None))).scalars().first().status = "bounced"
+    assert len([p for p in client.get("/api/network").json()["people"] if p["status"] == "new"]) == 1
+
+
+def test_two_names_for_one_company_are_suggested_once(web, monkeypatch):
+    ai(monkeypatch)
+    lead()
+    lead(name="Fernway Technologies Group")
+    assert network.prepare({"near": 5}, NOW)["added"] == 1

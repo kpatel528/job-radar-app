@@ -19,10 +19,10 @@ from .settings_store import get_settings
 router = APIRouter()
 
 
-def _out(c: Contact, lead: Lead, others: list, me: dict) -> dict:
+def _out(c: Contact, lead: Lead, others: list, me: dict, done: dict) -> dict:
     w, m, due = network.who(c), network.draft(c, lead.name), outbox.follow_up_at(c)
     return {"id": c.id, "mode": c.mode, "kind": c.kind, "status": c.status, "name": w["name"], "role": c.role, "email": w["email"], "source_url": web_url(c.source_url),
-            "company": lead.name, "rarely": network.reader(c.role, c.kind, c.source_url) == "top", "town": lead.town, "size": lead.size, "about": (lead.what or "").split("\n")[0], "website": web_url(lead.website), "from": lead.source, "reasons": lead.reasons or [],
+            "company": lead.name, "wrote": network.wrote(done, lead) if c.status == "new" else None, "rarely": network.reader(c.role, c.kind, c.source_url) == "top", "town": lead.town, "size": lead.size, "about": (lead.what or "").split("\n")[0], "website": web_url(lead.website), "from": lead.source, "reasons": lead.reasons or [],
             "refuses": lead.refuses, "profile": bool(w.get("linkedin")), "by_hand": bool(w.get("by_hand")),
             "linkedin": "https://www.linkedin.com/in/" + quote(w["linkedin"], safe="") if w.get("linkedin") else network.search_link(lead.name, w["name"], c.mode),
             "others": [{"name": x["name"], "role": r, "linkedin": network.search_link(lead.name, x["name"], c.mode)} for x, r in others if x["name"]],
@@ -43,9 +43,11 @@ def network_page():
         rest: dict[int, list] = {}
         for c in s.execute(select(Contact).where(Contact.lead_id.in_(ids), Contact.picked_on.is_(None))).scalars():
             rest.setdefault(c.lead_id, []).append((network.who(c), c.role))
+        done = network.written_to(s)  # once you wrote to someone, the others Job Radar suggested there are left out
+        rows = [c for c in rows if c.lead_id in leads and (c.status != "new" or not network.wrote(done, leads[c.lead_id]) or network.yours(network.who(c)))]
         _, marks = cron._marks(s)
         me = network.sender(settings)
-        return {"people": [_out(c, leads[c.lead_id], rest.get(c.lead_id, []), me) for c in rows if c.lead_id in leads],
+        return {"people": [_out(c, leads[c.lead_id], rest.get(c.lead_id, []), me, done) for c in rows],
                 "companies": {m: n for m, n in s.execute(select(Lead.mode, func.count()).where(Lead.status == "new").group_by(Lead.mode)).all()},
                 "found_at": marks.get("network_found"), "left_today": max(0, network.MAX_PER_DAY - network.used_today(s, now)), "limit": network.MAX_PER_DAY,
                 "hunter": bool(secrets.get("hunter_api_key")), "address": settings["network"].get("address", ""),
