@@ -80,6 +80,8 @@ owner's Discord account can use the buttons, and every click is in the audit log
   job they are about. A confirmation marks the job Applied, an invitation moves it forward and adds its deadline, and a rejection waits for you to close it.
   Sorted by fixed rules, not AI. See [Gmail](#gmail-settings--api-keys--email).
 - **Network**: people worth writing to, each with a short draft. **Near me** aims at a coffee and showing something you already built, **Remote** at one question.
+  Search a company to see who its website names, the likeliest to answer first (team leads, engineers and recruiters; a CEO or owner is never picked for you), or
+  add someone you found by name and position. The letter is written for that position.
   Send a letter from your own Gmail with one click, or copy it. Nothing leaves without that click, and LinkedIn is only a link you open. At most 10 new
   people a day. Every hour Job Radar looks in Gmail for replies and letters that didn't arrive (it keeps that there is one, not what it says), and reminds you
   to follow up after 5 days and once more 7 days later. A reply stops the reminders; a no is final.
@@ -88,7 +90,7 @@ owner's Discord account can use the buttons, and every click is in the audit log
   met. **Results** shows which messages get replies, and says so when there are too few to tell.
   Company websites are read only where their robots.txt allows it, the page that shows an address is saved with it, sites that refuse unsolicited messages get
   no email draft, and names and addresses are encrypted and never go to the AI. With your own [Hunter](https://hunter.io)
-  key, a LinkedIn link you paste is turned into a work email that is published on the web (never a guessed one). Without a key, look the person up by hand on
+  key, a person or a company you look up is matched with work emails that are published on the web (never guessed ones). Without a key, look the person up by hand on
   [Mailmeteor](https://mailmeteor.com/tools/linkedin-email-finder) and paste the address in. Emails copy as a formatted letter.
   Company lists: [Mississauga](https://data.mississauga.ca) and [Brampton](https://geohub.brampton.ca) open data, York Region ("Contains public sector information
   made available under The Regional Municipality of York's Open Data Licence"), [Durham Region](https://opendata.durham.ca) open data, the University of Toronto's

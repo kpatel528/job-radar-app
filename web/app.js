@@ -71,7 +71,12 @@ const DO = {
   netStatus: (d) => netStatus(N(d.a), d.b),
   netHunter: (d, el) => netHunter(N(d.a), el),
   netAddress: () => netAddress(),
-  netAdd: () => netAdd(),
+  netAdd: (d) => netAdd(null, d.a ? { company: d.a, website: d.b } : {}),
+  netSearch: (d) => netSearch(d.a),
+  netSite: () => netSearch(state.netCo.name, $("#ncSite").value),
+  netClose: () => { state.netCo = null; state.netQ = ""; return netDraw(); },
+  netChoose: (d, el) => netChoose(N(d.a), el),
+  netAskHunter: (d, el) => netAskHunter(N(d.a), el),
   netMet: (d) => netAdd(state.net.events.find((e) => e.id === N(d.a))),
   evMark: (d) => evMark(d.a, d.b),
   evWhy: (d) => { state.evWhy = d.a; return netDraw(); },
@@ -709,7 +714,7 @@ const mailLink = (d) => {
 // ---------------- Network ----------------
 const NET_VIEWS = [["near", "Near me"], ["remote", "Remote"], ["contacted", "Contacted"], ["events", "Events"], ["results", "Results"]];
 const NET_GOAL = {
-  near: "Goal: meet in person. Ask for 15 minutes near their office and show something you've already built.",
+  near: "Goal: meet in person. Write to a team lead or engineer, ask for 15 minutes near their office, and show something you've already built.",
   remote: "Goal: advice or a referral, not a meeting. Ask one question they can answer in two lines.",
   events: "Goal: meet people in person, then write to them the next day. One or two events a month is plenty.",
   results: "What happened to the messages you sent, and which kind gets more replies.",
@@ -725,21 +730,96 @@ async function pageNetwork() {
 }
 function netDraw() {
   const d = state.net, v = state.netView, list = d.people.filter((p) => netIn(v, p)), side = v === "events" || v === "results", any = d.found_at || d.people.length || side || d.at;
-  const busy = BG.tasks.some((t) => t.kind === "network" && t.status === "running");
+  const busy = BG.tasks.some((t) => t.kind === "network" && t.status === "running"), typing = document.activeElement?.id === "ncName";
   const waiting = d.companies[v] || 0;
   const more = v === "contacted" || side ? "" : `<button data-do="netMore" data-a="${v}" ${busy || !d.left_today || !waiting ? "disabled" : ""}>Find ${Math.min(5, d.left_today) || 5} more</button>`;
-  $("#main").innerHTML = pageHead("Network", "People to write to, events to meet them at, and what works. Nothing is sent until you press Send.", any && !side ? `<button class="ghost" data-do="netAddress">Email ending</button><button data-do="netAdd">Add from LinkedIn</button>${more}` : "") +
+  $("#main").innerHTML = pageHead("Network", "People to write to, events to meet them at, and what works. Nothing is sent until you press Send.", any && !side ? `<button class="ghost" data-do="netAddress">Email ending</button><button data-do="netAdd">Add someone I found</button>${more}` : "") +
     (any ? `<div class="tabs">${NET_VIEWS.map(([k, l]) => `<button data-do="netView" data-a="${k}" class="${v === k ? "on" : ""}">${l}${k === "results" ? "" : `<span class="count">${k === "events" ? d.events.filter((e) => !e.past).length : d.people.filter((p) => netIn(k, p)).length}</span>`}</button>`).join("")}</div>
       <p class="small muted netgoal">${NET_GOAL[v]}${v === "contacted" && d.gmail ? ` ${d.replies_at ? `Replies checked ${ago(d.replies_at)}.` : ""} <button class="sm ghost" data-do="netReplies">Check for replies</button>` : ""}</p>${v === "contacted" && d.replies_error ? `<div class="banner">${esc(d.replies_error)}</div>` : ""}${busy ? `<div class="banner">Reading company websites. This takes about a minute; you can leave this page.</div>` : ""}
+      ${side || v === "contacted" ? "" : netSearchBox()}
       ${v === "events" ? evList(d) : v === "results" ? netResults(d.results) : `${list.length ? `<div class="jlist">${list.map(v === "contacted" ? netSentRow : netRow).join("")}</div>` : v === "contacted" ? empty("Nobody contacted yet", "Send a letter, or copy it and press I sent it.")
         : empty("Nobody new here", !d.left_today ? `You've had ${d.limit} new people today, the daily limit.` : waiting ? "Press Find more, or wait for tomorrow morning." : "No companies left to check. Press Refresh companies.")}
       <p class="small muted netfoot">${waiting ? `${waiting} more companies to check${v === "near" ? " in and around Toronto" : ""}. ` : ""}${d.found_at ? `List refreshed ${ago(d.found_at)}. ` : ""}<button class="sm ghost" data-do="netFind" ${busy ? "disabled" : ""}>Refresh companies</button><br>
       Company lists: open data from Mississauga, York Region, Brampton and Durham Region, startups from the University of Toronto and Y Combinator, Wikidata, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, Hacker News hiring posts, and employers in your Job Radar.</p>`}`
       : `<div class="empty"><b>${busy ? "Finding companies" : "Find companies to write to"}</b>${busy ? "This takes about a minute." : "Job Radar reads the business lists of Mississauga, York Region, Brampton and Durham Region, Toronto startup directories, public hiring posts, and the employers you already have."}
-         <div class="actionbar"><button class="primary" data-do="netFind" ${busy ? "disabled" : ""}>Find companies</button><button data-do="netView" data-a="events">See events near you</button></div></div>`);
+         <div class="actionbar"><button class="primary" data-do="netFind" ${busy ? "disabled" : ""}>Find companies</button><button data-do="netAdd">Add someone I found</button><button data-do="netView" data-a="events">See events near you</button></div></div>${netSearchBox()}`);
+  netSearchWire(typing);
   const tabs = $("#main .tabs"), on = tabs && $(".on", tabs);
   if (on) tabs.scrollLeft = on.offsetLeft - tabs.offsetLeft - 40; // on a phone the open tab stays in view
   $$("#main .ndraft [data-f]").forEach((el) => (el.onchange = () => netSave(el)));
+}
+// ---- one company you name: who is there, best reader first ----
+function netSearchBox() {
+  const c = state.netCo, busy = state.netBusy;
+  return `<form class="nsearch" id="ncForm"><label for="ncName">Find the right person at a company</label>
+      <div><input id="ncName" list="ncNames" maxlength="160" autocomplete="off" placeholder="Company name" value="${esc(state.netQ || "")}"><datalist id="ncNames"></datalist><button class="primary" ${busy ? "disabled" : ""}>${busy ? "Looking…" : "Find people"}</button></div></form>
+    ${busy ? `<div class="banner">Reading ${esc(busy)}'s website. This can take half a minute.</div>` : c ? netCompany(c) : ""}`;
+}
+const NET_STATE = {
+  nosite: "Job Radar couldn't find this company's website. Paste it below, or look for someone on LinkedIn.",
+  gone: "Their website didn't answer. Check the address below, or look for someone on LinkedIn.",
+  closed: "Their website doesn't allow automatic reading, so Job Radar left it alone. Look for someone on LinkedIn instead.",
+};
+function netCompany(c) {
+  const site = c.website ? c.website.replace(/^https?:\/\/(www\.)?|\/$/g, "") : "", named = c.people.filter((p) => p.kind !== "inbox");
+  const row = (p) => `<div class="nopt"><div><div class="t">${esc(p.name || "Company inbox")} <span class="badge ${["poster", "lead", "engineer", "recruiter"].includes(p.reader) ? "b-ok" : p.reader === "top" ? "b-no" : ""}">${esc(p.label)}</span></div>
+      <div class="small">${p.role && p.kind !== "inbox" ? `${esc(p.role)}. ` : ""}<span class="muted">${esc(p.why)}</span></div>
+      <div class="small">${p.email ? esc(p.email) : `<span class="muted">No published email</span>`}${/^https?:/.test(p.source_url || "") ? ` <a href="${esc(p.source_url)}" target="_blank" rel="noopener">${p.email ? "where it's published" : "where they're named"}</a>` : ""}</div></div>
+    ${["sent", "replied", "bounced"].includes(p.status) ? `<span class="small muted">Already contacted</span>` : p.status === "no" ? `<span class="small muted">Said no</span>` : p.listed ? `<span class="small muted">On your list</span>` : `<button class="${p.reader === "top" ? "" : "primary"}" data-do="netChoose" data-a="${p.id}">Write to them</button>`}</div>`;
+  return `<section class="card ncard" aria-label="People at ${esc(c.name)}"><div class="nchead"><div><h2>${esc(c.name)}</h2><p class="small muted">${site ? `<a href="${esc(c.website)}" target="_blank" rel="noopener">${esc(site)}</a>` : "No website yet"}${c.town ? `, ${esc(c.town)}` : ""}${c.guessed ? ". Found by name, so check it's the right company." : ""}</p></div>
+      <button class="ghost" data-do="netClose">Close</button></div>
+    ${c.about ? `<p class="small">${esc(c.about)}</p>` : ""}
+    ${c.refuses ? `<div class="banner">Their site says no unsolicited messages, so no emails are shown. A LinkedIn note is still fine.</div>` : ""}
+    ${NET_STATE[c.state] ? `<p class="why">${NET_STATE[c.state]}</p>` : ""}
+    ${c.people.length ? `<label class="small ncmode">What to ask for <select id="ncMode"><option value="near" ${c.ask !== "remote" ? "selected" : ""}>A short meeting near them</option><option value="remote" ${c.ask === "remote" ? "selected" : ""}>An answer to one question</option></select></label><div class="nopts">${c.people.map(row).join("")}</div>` : ""}
+    ${!NET_STATE[c.state] && !named.some((p) => p.reader !== "top") ? `<p class="why">${named.length ? "Their website names only the people at the top." : "Their website names nobody to write to."} Look for a manager or engineer on LinkedIn instead.</p>` : ""}
+    ${state.net.hunter && !c.refuses ? `<p><button data-do="netAskHunter" data-a="${c.id}">Ask Hunter for published emails</button> <span class="small muted">Uses 1 credit if it finds any.</span></p>` : c.refuses ? "" : `<p class="small">Most websites don't name their managers. A free Hunter key (50 lookups a month) lists people whose work email is published. <button class="sm" data-do="go" data-a="#settings" data-b="keys">Add a Hunter key</button></p>`}
+    <h3>Find someone on LinkedIn</h3><p class="small">Open a search, choose a person, then add their name and position here.</p>
+    <div class="nlinks">${c.titles.map((t) => `<a class="btn sm" href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.title)} ${icon("ext", 13)}</a>`).join("")}</div>
+    <p><button class="${c.people.length ? "" : "primary"}" data-do="netAdd" data-a="${esc(c.name)}" data-b="${esc(c.website || "")}">Add the person I found</button></p>
+    <details ${c.state === "nosite" || c.state === "gone" ? "open" : ""}><summary class="small">${site ? "Wrong website?" : "Add their website"}</summary><div class="nfind"><input id="ncSite" aria-label="Website of ${esc(c.name)}" placeholder="company.com" value="${esc(site)}"><button data-do="netSite">Read this one</button></div></details></section>`;
+}
+function netSearchWire(typing) {
+  const f = $("#ncForm"); if (!f) return;
+  const q = $("#ncName");
+  f.onsubmit = (e) => { e.preventDefault(); netSearch(q.value); };
+  q.oninput = () => {
+    state.netQ = q.value; clearTimeout(q.timer);
+    if (q.value.trim().length > 1) q.timer = setTimeout(async () => {
+      const r = await api(`/api/network/companies?q=${encodeURIComponent(q.value.trim())}`).catch(() => null);
+      if (r && q.isConnected) $("#ncNames").innerHTML = r.names.map((n) => `<option value="${esc(n)}"></option>`).join("");
+    }, 300);
+  };
+  if ($("#ncMode")) $("#ncMode").onchange = (e) => (state.netCo.ask = e.target.value);
+  if (typing) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+const netHere = () => location.hash === "#network" && state.net;
+async function netSearch(name, website = "") {
+  name = name.trim();
+  if (!name) { toast("Type a company's name first.", "err"); return $("#ncName")?.focus(); }
+  if (state.netBusy) return;
+  Object.assign(state, { netBusy: name, netQ: name }); if (!["near", "remote"].includes(state.netView)) state.netView = "near";
+  netDraw(); $("#ncForm").scrollIntoView({ block: "nearest" });
+  try { const c = await post("/api/network/search", { company: name, website, mode: state.netView }); state.netCo = { ...c, ask: c.mode }; }
+  catch (e) { toast(e.message, "err"); }
+  state.netBusy = "";
+  if (netHere()) netDraw();
+}
+async function netChoose(id, el) {
+  el.disabled = true; el.textContent = "Writing…";
+  const p = state.netCo.people.find((x) => x.id === id), mode = $("#ncMode").value;
+  try {
+    await post(`/api/network/${id}/choose`, { mode });
+    Object.assign(p, { listed: true, status: "new" }); state.netView = mode;
+    toast(p.email ? "The letter is ready, below" : "A LinkedIn note is ready, below", "ok");
+    if (netHere()) { await pageNetwork(); $(`#np${id}`)?.scrollIntoView({ block: "start" }); }
+  } catch (e) { toast(e.message, "err"); el.disabled = false; el.textContent = "Write to them"; }
+}
+async function netAskHunter(id, el) {
+  el.disabled = true; el.textContent = "Asking…";
+  try { const r = await post(`/api/network/companies/${id}/hunter`, {}); state.netCo = { ...state.netCo, ...r }; toast(r.new ? `${r.new} more ${r.new > 1 ? "people" : "person"}` : "Hunter knows nobody new here", r.new ? "ok" : ""); }
+  catch (e) { toast(e.message, "err"); }
+  if (netHere()) netDraw();
 }
 function netWho(p) {
   const site = p.website ? `<a href="${esc(p.website)}" target="_blank" rel="noopener">${esc(p.company)}</a>` : esc(p.company);
@@ -749,7 +829,9 @@ function netWho(p) {
 function netRow(p) {
   const m = p.message, canMail = p.email && !p.refuses, show = p.show || (canMail ? "email" : "note"), words = (show === "email" ? m.email : m.note).trim();
   const src = p.source_url && /^https?:/.test(p.source_url) ? `<a href="${esc(p.source_url)}" target="_blank" rel="noopener">where it's published</a>` : "";
-  return `<article class="nrow"><div class="nwho">${netWho(p)}
+  return `<article class="nrow" id="np${p.id}"><div class="nwho">${netWho(p)}
+      ${p.rarely ? `<p class="small why">People at the top rarely answer. Someone closer to the team is a better bet.</p>` : ""}
+      <p class="small"><button class="sm" data-do="netSearch" data-a="${esc(p.company)}">Find someone else there</button></p>
       <ul class="small nwhy">${p.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
       ${p.about ? `<p class="small muted nabout">${esc(p.about.slice(0, 220))}</p>` : ""}
       ${canMail ? `<p class="small">${esc(p.email)} <button class="sm ghost" data-do="netCopy" data-a="${p.id}" data-b="address">Copy</button><br><span class="muted">${p.by_hand ? `Added by you. Finders often work an address out, so it can bounce. <button class="sm ghost" data-do="netEmail" data-a="${p.id}" data-b="remove">Remove</button>` : src ? `See ${src}.` : ""}</span></p>`
@@ -910,23 +992,28 @@ function evFollow() {
     catch (e) { toast(e.message, "err"); ev.target.disabled = false; }
   };
 }
-function netAdd(met) {
-  const m = modal(`<h2>${met ? "Add someone you met" : "Get someone's email from LinkedIn"}</h2><p class="small">${met ? `You met them at <b>${esc(met.title)}</b>. Job Radar starts a short note, and you add what you talked about. ` : ""}Copy the link of their profile page, look up their email on Mailmeteor (free), and paste it below. ${met ? "If they gave you their email, use that one." : "Job Radar then writes them a letter."}</p>
-    <label class="field"><span>LinkedIn link</span><input id="laUrl" placeholder="linkedin.com/in/their-name"></label>
-    <p><button data-do="netMeteor" data-a="#laUrl">Look up on Mailmeteor ${icon("ext", 13)}</button></p>
-    <label class="field"><span>Email you found (optional)</span><input id="laMail" type="email"></label>
-    <label class="field"><span>Name</span><input id="laName"></label><label class="field"><span>Company</span><input id="laCo"></label>
-    <label class="field"><span>Where are they?</span><select id="laMode"><option value="near">Near me, ask to meet</option><option value="remote">Far away, ask a question</option></select></label>
-    <p class="small muted">${state.net.hunter ? "Leave the email empty and Job Radar asks Hunter for a published one. " : ""}Without an email you still get a LinkedIn note.</p>
+function netAdd(met, from = {}) {
+  const m = modal(`<h2>${met ? "Add someone you met" : "Add someone you found"}</h2><p class="small">${met ? `You met them at <b>${esc(met.title)}</b>. Job Radar starts a short note, and you add what you talked about. If they gave you their email, use that one.` : "A team lead, manager, engineer or recruiter answers more often than a CEO. Job Radar writes the letter for their position."}</p>
+    <label class="field"><span>Name</span><input id="laName" maxlength="120" autocomplete="off"></label><label class="field"><span>Position</span><input id="laRole" maxlength="120" list="laRoles" autocomplete="off" placeholder="Engineering manager"><datalist id="laRoles">${["Engineering manager", "Software team lead", "Data team lead", "Senior software developer", "Data engineer", "Campus recruiter", "Technical recruiter"].map((t) => `<option value="${t}"></option>`).join("")}</datalist></label>
+    <label class="field"><span>Company</span><input id="laCo" maxlength="160" autocomplete="off" value="${esc(from.company || "")}"></label>
+    ${met ? "" : `<label class="field"><span>Company website (optional)</span><input id="laSite" maxlength="300" placeholder="company.com" value="${esc((from.website || "").replace(/^https?:\/\/|\/$/g, ""))}"></label>`}
+    <label class="field"><span>LinkedIn link (optional)</span><input id="laUrl" placeholder="linkedin.com/in/their-name"></label>
+    <label class="field"><span>Email (optional)</span><input id="laMail" type="email" autocomplete="off"></label>
+    <p class="small muted">No email? Job Radar checks the company's website${state.net.hunter ? " and Hunter" : ""} for a published one. You can also look it up yourself: <button class="sm ghost" data-do="netMeteor" data-a="#laUrl">Look up on Mailmeteor ${icon("ext", 13)}</button><br>Without an email you get a LinkedIn note.</p>
+    <label class="field"><span>What to ask for</span><select id="laMode"><option value="near">A short meeting near them</option><option value="remote">An answer to one question</option></select></label>
     <div class="actionbar" style="justify-content:flex-end"><button id="laNo">Cancel</button><button class="primary" id="laYes">Write to them</button></div>`);
+  const val = (id) => $(id, m)?.value.trim() || "";
   $("#laMode", m).value = state.netView === "remote" ? "remote" : "near";
-  $("#laUrl", m).focus();
+  $("#laName", m).focus();
   $("#laNo", m).onclick = () => m.remove();
   $("#laYes", m).onclick = async () => {
+    if (!val("#laUrl") || !state.net.hunter) for (const [id, what] of [["#laName", "their name"], ["#laCo", "their company"]]) if (!val(id)) { toast(`Fill in ${what}.`, "err"); return $(id, m).focus(); }
+    if (!met && val("#laName") && !val("#laRole")) { toast("Fill in their position, so the letter fits them.", "err"); return $("#laRole", m).focus(); }
     const b = $("#laYes", m); b.disabled = true; b.textContent = "Looking and writing…";
     try {
-      const r = await post("/api/network/linkedin", { linkedin: $("#laUrl", m).value, name: $("#laName", m).value, company: $("#laCo", m).value, mode: $("#laMode", m).value, email: $("#laMail", m).value, event: met ? met.id : null });
-      m.remove(); state.netView = r.mode; toast(r.found ? "The letter is ready" : "No email yet. A LinkedIn note is ready", r.found ? "ok" : ""); pageNetwork();
+      const r = await post("/api/network/linkedin", { linkedin: val("#laUrl"), name: val("#laName"), role: val("#laRole"), company: val("#laCo"), website: val("#laSite"), mode: $("#laMode", m).value, email: val("#laMail"), event: met ? met.id : null });
+      m.remove(); state.netView = r.mode; toast(r.found ? "The letter is ready" : "No email yet. A LinkedIn note is ready", r.found ? "ok" : "");
+      if (netHere()) { await pageNetwork(); $(`#np${r.id}`)?.scrollIntoView({ block: "start" }); }
     } catch (e) { toast(e.message, "err"); b.disabled = false; b.textContent = "Write to them"; }
   };
 }

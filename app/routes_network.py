@@ -5,13 +5,14 @@ import json
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import NoResultFound
 
 from . import cron, db, events, mail, network, outbox, secrets, tasks
 from .models import Contact, Event, Lead, utcnow
+from .normalize import norm_company
 from .security import web_url
 from .settings_store import get_settings
 
@@ -21,7 +22,7 @@ router = APIRouter()
 def _out(c: Contact, lead: Lead, others: list, me: dict) -> dict:
     w, m, due = network.who(c), network.draft(c, lead.name), outbox.follow_up_at(c)
     return {"id": c.id, "mode": c.mode, "kind": c.kind, "status": c.status, "name": w["name"], "role": c.role, "email": w["email"], "source_url": web_url(c.source_url),
-            "company": lead.name, "town": lead.town, "size": lead.size, "about": (lead.what or "").split("\n")[0], "website": web_url(lead.website), "from": lead.source, "reasons": lead.reasons or [],
+            "company": lead.name, "rarely": network.reader(c.role, c.kind, c.source_url) == "top", "town": lead.town, "size": lead.size, "about": (lead.what or "").split("\n")[0], "website": web_url(lead.website), "from": lead.source, "reasons": lead.reasons or [],
             "refuses": lead.refuses, "profile": bool(w.get("linkedin")), "by_hand": bool(w.get("by_hand")),
             "linkedin": "https://www.linkedin.com/in/" + quote(w["linkedin"], safe="") if w.get("linkedin") else network.search_link(lead.name, w["name"], c.mode),
             "others": [{"name": x["name"], "role": r, "linkedin": network.search_link(lead.name, x["name"], c.mode)} for x, r in others if x["name"]],
@@ -54,6 +55,53 @@ def network_page():
 
 class Task(BaseModel):
     task_id: str | None = None
+
+
+@router.get("/api/network/companies")
+def company_names(q: str = Query("", max_length=80)):
+    """Names to suggest while you type a company."""
+    q = norm_company(q)
+    with db.session_scope() as s:
+        rows = s.execute(select(Lead.name).where(Lead.norm_name.contains(q, autoescape=True), Lead.status != "no").order_by(Lead.norm_name.startswith(q, autoescape=True).desc(), func.length(Lead.name)).limit(8)).scalars().all() if len(q) > 1 else []
+        return {"names": rows}
+
+
+class Search(BaseModel):
+    company: str = Field(max_length=160)
+    website: str = Field("", max_length=300)
+    mode: str = Field("near", pattern="^(near|remote)$")
+
+
+@router.post("/api/network/search")
+def search_company(body: Search):
+    try:
+        return network.search_company(body.company, body.website, body.mode)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.post("/api/network/companies/{lead_id}/hunter")
+def ask_hunter(lead_id: int):
+    try:
+        return network.ask_hunter(lead_id)
+    except NoResultFound as e:
+        raise HTTPException(404) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+class Choose(BaseModel):
+    mode: str = Field(pattern="^(near|remote)$")
+
+
+@router.post("/api/network/{cid}/choose")
+def choose(cid: int, body: Choose):
+    try:
+        return network.choose(cid, body.mode)
+    except NoResultFound as e:
+        raise HTTPException(404) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.post("/api/network/companies")
@@ -205,7 +253,9 @@ def look_for_replies():
 
 
 class NewPerson(Task):
-    linkedin: str = Field(max_length=400)
+    linkedin: str = Field("", max_length=400)
+    role: str = Field("", max_length=120)
+    website: str = Field("", max_length=300)
     name: str = Field("", max_length=120)
     company: str = Field("", max_length=160)
     mode: str = Field("near", pattern="^(near|remote)$")
@@ -215,13 +265,13 @@ class NewPerson(Task):
 
 @router.post("/api/network/linkedin")
 def add_from_linkedin(body: NewPerson):
-    """A LinkedIn link you paste can go to Hunter (your key), never to LinkedIn."""
+    """Someone you found. A LinkedIn link you paste can go to Hunter (your key), never to LinkedIn."""
     met = ""
     if body.event:
         with db.session_scope() as s:
             met = s.execute(select(Event.title).where(Event.id == body.event)).scalar_one_or_none() or ""
     try:
-        return network.add_person(body.linkedin, body.name, body.company, body.mode, body.email, met=met)
+        return network.add_person(body.linkedin, body.name, body.company, body.mode, body.email, met=met, role=body.role, site=body.website)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 

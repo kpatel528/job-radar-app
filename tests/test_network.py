@@ -34,6 +34,13 @@ def web(monkeypatch):
     return pages, seen
 
 
+@pytest.fixture(autouse=True)
+def no_guessing(monkeypatch, request):
+    """Looking up a website by name would go out to the internet."""
+    if "find_site" not in request.node.name:
+        monkeypatch.setattr(network, "find_site", lambda company: None)
+
+
 @pytest.fixture
 def client():
     from app.main import app
@@ -56,8 +63,8 @@ def contacts():
 
 def test_reads_the_team_page(web):
     r = network.look_at("Fernway", "https://fernway.test/", "near")
-    assert [(p["name"], p["email"]) for p in r["people"]] == [("Mira Solberg", "mira@fernway.test"), ("Tomas Reyes", "")]
-    assert r["people"][0]["source_url"] == "https://fernway.test/contact" and r["desc"] == "Scheduling software for clinics"
+    assert [(p["name"], p["email"]) for p in r["people"]] == [("Tomas Reyes", ""), ("Mira Solberg", "mira@fernway.test"), ("", "info@fernway.test")]
+    assert r["people"][1]["source_url"] == "https://fernway.test/contact" and r["desc"] == "Scheduling software for clinics"
     assert "/team" not in web[1] and "/private/people" not in web[1] and "/practice-management" not in web[1]
     assert network.look_at("Fernway", "https://fernway.test/", "remote")["people"][0]["name"] == "Tomas Reyes"
 
@@ -149,13 +156,13 @@ def test_people_and_drafts(web, monkeypatch, client):
     lead(hiring="Data Intern")
     r = network.prepare({"near": 5}, NOW)
     assert r["added"] == 1 and r["cost"] > 0
-    me, other = contacts()
-    assert me["name"] == "Mira Solberg" and me["picked"] == "2026-12-28" and other["picked"] is None
-    assert "Mira" not in me["raw"]
-    assert not any(x in asked[0] for x in ("Mira", "Solberg", "fernway.test"))  # no name or address goes to the AI
+    me, ceo, inbox = contacts()
+    assert me["name"] == "Tomas Reyes" and me["picked"] == "2026-12-28" and ceo["name"] == "Mira Solberg" and not ceo["picked"] and not inbox["picked"]
+    assert "Tomas" not in me["raw"] and '"READER": "team lead or manager"' in asked[0]
+    assert not any(x in asked[0] for x in ("Tomas", "Reyes", "Mira", "Solberg", "fernway.test"))  # no name or address goes to the AI
     p = client.get("/api/network").json()["people"][0]
-    assert p["message"]["email"].startswith("Dear Mira,\n\nI applied")
-    assert p["linkedin"].endswith("keywords=Mira+Solberg+Fernway") and p["others"][0]["name"] == "Tomas Reyes"
+    assert p["message"]["email"].startswith("Dear Tomas,\n\nI applied")
+    assert p["linkedin"].endswith("keywords=Tomas+Reyes+Fernway") and p["others"][0]["name"] == "Mira Solberg" and not p["rarely"]
     # your edits are kept, and kept encrypted
     assert client.put(f"/api/network/{p['id']}/draft", json={"subject": "s", "email": "Dear Ms. Solberg", "note": "n"}).status_code == 200
     assert client.get("/api/network").json()["people"][0]["message"]["email"] == "Dear Ms. Solberg"
@@ -335,7 +342,7 @@ def test_page_headings_are_not_people(web):
 def test_someone_with_a_name_comes_before_an_inbox(web, monkeypatch):
     ai(monkeypatch)
     monkeypatch.setattr(network, "look_at", lambda name, site, mode: {"state": "ok", "people": [{"name": "", "kind": "inbox", "email": "info@a.test"}] if name == "Inbox Co"
-                        else [{"name": "Mira Solberg", "kind": "person", "role": "CEO"}]})
+                        else [{"name": "Mira Solberg", "kind": "person", "role": "Developer"}]})
     a, _ = lead("Inbox Co"), lead("Person Co")
     with db.session_scope() as s:
         s.get(Lead, a).score = 90
@@ -410,3 +417,116 @@ def test_a_dull_draft_is_kept_when_the_second_try_is_worse(web, monkeypatch):
     network.prepare({"near": 1}, NOW)
     m = contacts()[0]["message"]
     assert len(asked) == 2 and not m.get("plain") and "demo" not in m["email"]
+
+
+@pytest.mark.parametrize("role,want", [
+    ("Engineering Manager", "lead"), ("Manager, Software Development", "lead"), ("Lead Software Engineer", "lead"), ("Team Lead", "lead"), ("Data Science Manager", "lead"),
+    ("Senior Developer", "engineer"), ("Technical Product Manager", "engineer"), ("VP and India Country Lead", "other"), ("Principal Engineer", "engineer"), ("Data Analyst", "engineer"), ("Campus Recruiter", "recruiter"), ("Talent Acquisition Manager", "recruiter"),
+    ("CTO", "senior"), ("VP Engineering", "senior"), ("Director of Data", "senior"), ("Vice President, Product", "senior"), ("CEO", "top"), ("Co-founder and CTO", "top"), ("President", "top"), ("Owner", "top"),
+    ("Managing Partner", "top"), ("Chief Financial Officer", "top"), ("Product Owner", "other"), ("Business Development Manager", "other"), ("Sales Manager", "other"), ("Office Manager", "other"), ("", "unknown")])
+def test_who_is_likely_to_answer(role, want):
+    assert network.reader(role) == want
+
+
+def test_a_ceo_is_never_picked_for_you(web, monkeypatch):
+    ai(monkeypatch)
+    only = [{"name": "Mira Solberg", "kind": "person", "role": "CEO"}]
+    monkeypatch.setattr(network, "look_at", lambda name, site, mode: {"state": "ok", "people": only})
+    i = lead()
+    assert network.prepare({"near": 1}, NOW)["added"] == 0
+    with db.session_scope() as s:
+        assert s.get(Lead, i).note == "Only names its CEO or owner"
+    assert contacts()[0]["picked"] is None  # still there when you search the company
+    assert network.reader("founder", source="https://news.ycombinator.com/item?id=1") == "poster"  # asked people to write
+
+
+def test_search_a_company_and_choose(web, monkeypatch, client):
+    asked = ai(monkeypatch)
+    lead(name="Fernway Inc.")
+    assert client.get("/api/network/companies?q=fern").json()["names"] == ["Fernway Inc."] and client.get("/api/network/companies?q=%25").json()["names"] == []
+    r = client.post("/api/network/search", json={"company": "fernway"}).json()
+    assert [(p["name"], p["reader"]) for p in r["people"]] == [("Tomas Reyes", "lead"), ("", "inbox"), ("Mira Solberg", "top")]
+    assert r["state"] == "ok" and r["titles"][0]["url"].endswith("keywords=Engineering+manager+Fernway+Inc.") and not asked  # nothing written, nothing spent
+    assert client.get("/api/network").json()["people"] == []
+    assert len(client.post("/api/network/search", json={"company": "Fernway"}).json()["people"]) == 3  # nobody twice
+    i = r["people"][0]["id"]
+    assert client.post(f"/api/network/{i}/choose", json={"mode": "remote"}).status_code == 200 and asked
+    p = client.get("/api/network").json()["people"]
+    assert [(x["name"], x["mode"]) for x in p] == [("Tomas Reyes", "remote")]
+    client.post(f"/api/network/{i}/status", json={"status": "sent", "channel": "linkedin"})
+    assert client.post(f"/api/network/{i}/choose", json={"mode": "near"}).status_code == 400
+    client.post(f"/api/network/{i}/status", json={"status": "no"})
+    assert "said no" in client.post("/api/network/search", json={"company": "Fernway"}).json()["detail"]
+    assert client.post("/api/network/99999/choose", json={"mode": "near"}).status_code == 404
+
+
+def test_searching_never_fills_the_morning_list(web, monkeypatch, client):
+    ai(monkeypatch)
+    r = client.post("/api/network/search", json={"company": "Quill"}).json()
+    assert r["state"] == "nosite" and r["people"] == [] and len(r["titles"]) == 5
+    assert client.post("/api/network/search", json={"company": "Quill", "website": "facebook.com/quill"}).status_code == 400
+    r = client.post("/api/network/search", json={"company": "Quill", "website": "fernway.test"}).json()
+    assert len(r["people"]) == 3 and network.prepare({"near": 5}, NOW)["added"] == 0
+    web[0].update({"/our-team": (200, ""), "/contact": (200, "")})
+    assert client.post("/api/network/search", json={"company": "Quill", "website": "other.test"}).json()["people"] == []  # the first website was someone else's
+
+
+def test_the_daily_limit_covers_people_you_choose(web, monkeypatch, client):
+    ai(monkeypatch)
+    monkeypatch.setattr(network, "MAX_PER_DAY", 1)
+    lead()
+    a, b, _ = client.post("/api/network/search", json={"company": "Fernway"}).json()["people"]
+    assert client.post(f"/api/network/{a['id']}/choose", json={"mode": "near"}).status_code == 200
+    r = client.post(f"/api/network/{b['id']}/choose", json={"mode": "near"})
+    assert r.status_code == 400 and "daily limit" in r.json()["detail"]
+    assert client.post("/api/network/linkedin", json={"name": "Joel Hart", "company": "Quill", "role": "Developer"}).status_code == 400
+
+
+def test_someone_you_found_with_name_and_position(web, monkeypatch, client):
+    asked = ai(monkeypatch)
+    lead()
+    new = {"name": "Joel Hart", "role": "Engineering Manager, Payments", "company": "Fernway"}
+    r = client.post("/api/network/linkedin", json=new).json()
+    assert r["found"] is False and "Payments" in asked[0] and '"READER": "team lead or manager"' in asked[0] and "Joel" not in asked[0]
+    p = client.get("/api/network").json()["people"][0]
+    assert (p["name"], p["role"]) == ("Joel Hart", "Engineering Manager, Payments")
+    # an address their own website publishes is found, and says where
+    r = client.post("/api/network/linkedin", json={"name": "Mira Solberg", "role": "Recruiter", "company": "Fernway"}).json()
+    c = next(c for c in contacts() if c["id"] == r["id"])
+    assert r["found"] and c["email"] == "mira@fernway.test" and not c["by_hand"] and c["role"] == "Recruiter" and '"READER": "recruiter"' in asked[-1]
+    client.post("/api/network/linkedin", json={**new, "email": "joel@fernway.test"})
+    client.post("/api/network/linkedin", json=new)  # adding them again keeps the address
+    joel = [c for c in contacts() if c["name"] == "Joel Hart"]
+    assert len(joel) == 1 and joel[0]["email"] == "joel@fernway.test" and joel[0]["by_hand"]
+    assert client.post("/api/network/linkedin", json={"name": "Joel Hart"}).status_code == 400
+
+
+def test_a_plain_letter_fits_the_reader():
+    ask = {k: network._plain("near", "person", "Fernway", None, k)["email"] for k in ("lead", "recruiter", "senior")}
+    assert "coffee" in ask["lead"] and "resume" in ask["recruiter"] and "Which manager" in ask["senior"]
+
+
+def test_hunter_lists_people_with_a_published_address(web, monkeypatch, client):
+    row = {"last_name": "Hart", "sources": [{"uri": "https://blog.test/a"}]}
+    seen = []
+
+    def ask(path, params):
+        seen.append(params)
+        return {"emails": [{**row, "first_name": "Joel", "value": "Joel@fernway.test", "position": "Engineering Manager"}, {**row, "first_name": "Ann", "value": "ann@fernway.test", "position": "Sales Manager"},
+                           {"first_name": "Guess", "value": "guess@fernway.test", "position": "Developer", "sources": []}]}
+    monkeypatch.setattr(network, "_hunter", ask)
+    i = lead()
+    r = client.post(f"/api/network/companies/{i}/hunter").json()
+    assert [(p["name"], p["email"]) for p in r["people"]] == [("Joel Hart", "joel@fernway.test")] and r["new"] == 1
+    assert seen[0]["domain"] == "fernway.test" and "seniority" not in seen[0]  # that filter costs a credit a person from January 2027
+    assert client.post("/api/network/companies/9999/hunter").status_code == 404
+
+
+def test_find_site_checks_that_the_page_names_the_company(monkeypatch):
+    pages = {"fernway.com": "<title>fernway.com is for sale</title> Buy this domain", "fernway.ca": "<title>Fernway | Scheduling</title>", "fernway.io": "<title>Something else</title>"}
+    monkeypatch.setattr(network, "_get_json", lambda *a: (_ for _ in ()).throw(RuntimeError("down")))
+    monkeypatch.setattr(network, "fetch_public", lambda url, h, **_: (404, "") if url.endswith("robots.txt") else (200, pages[network.urlsplit(url).netloc]) if network.urlsplit(url).netloc in pages else (404, ""))
+    assert network.find_site("Fernway Inc.") == "https://fernway.ca/" and network.find_site("Nobody Here") is None
+    monkeypatch.setattr(network, "_get_json", lambda *a: {"results": {"bindings": [{"site": {"value": "http://fernway.io/en"}}]}})
+    pages["fernway.io"] = "<title>Fernway</title>"
+    assert network.find_site("Fernway") == "https://fernway.io/"
