@@ -37,6 +37,7 @@ from . import (
     notify,
     observability,
     ops,
+    papers,
     reminders,
     routes_extra,
     routes_mail,
@@ -83,6 +84,7 @@ app.add_exception_handler(RequestValidationError, security.validation_error)
 app.include_router(routes_extra.router)
 app.include_router(routes_studio.router)
 app.include_router(autopilot.router)
+app.include_router(papers.router)
 app.include_router(advance.router)
 app.include_router(observability.router)
 app.include_router(routes_mail.router)

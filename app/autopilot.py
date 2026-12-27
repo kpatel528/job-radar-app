@@ -1,8 +1,9 @@
 """The browser extension's side of Job Radar: a narrow API it reaches with its own key.
 
 The key only opens /api/ext/*. It can read the apply queue, build and download tailored resumes, note what happened to
-a job, and sync the job sheets. It can't read settings, API keys, facts, the transcript or other documents. Only its
-SHA-256 is stored; making a new key or disconnecting ends the old one at once.
+a job, and sync the job sheets. It can also fetch the cover letter and transcript a posting asks for (app/papers.py), the
+transcript only if you switched that on. It can't read settings, API keys, facts or other documents. Only its SHA-256 is
+stored; making a new key or disconnecting ends the old one at once.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from . import budget, cron, db, direct, documents, notify, tenancy
+from . import budget, cron, db, direct, documents, notify, papers, tenancy
 from .models import Application, Document, Job, Setting
 from .settings_store import get_settings
 
@@ -55,7 +56,8 @@ def token_user(header: str | None) -> int | None:
 def status():
     with db.session_scope() as s:
         row = s.get(Setting, (tenancy.current(), KEY))
-        return {"connected": bool(row and row.value.get("hash")), "since": row.value.get("since") if row else None}
+        return {"connected": bool(row and row.value.get("hash")), "since": row.value.get("since") if row else None,
+                "transcript": papers.allowed(s), "has_transcript": papers._transcript(s) is not None}
 
 
 @router.post("/api/extension/key")
@@ -67,7 +69,7 @@ def new_key():
         row = s.get(Setting, (uid, KEY))
         value = {"hash": _hash(token), "since": datetime.now(timezone.utc).isoformat()}
         if row:
-            row.value = value
+            row.value = {**value, "transcript": bool((row.value or {}).get("transcript"))}
         else:
             s.add(Setting(user_id=uid, key=KEY, value=value))
     return {"key": token}
@@ -78,7 +80,7 @@ def drop_key():
     with db.session_scope() as s:
         row = s.get(Setting, (tenancy.current(), KEY))
         if row:
-            row.value = {}
+            row.value = {}  # the transcript goes back to private too
     return {"connected": False}
 
 
@@ -208,7 +210,7 @@ def resume(body: ResumeIn):
             tex, pdf = _built(s, j.id)
             if pdf:
                 j.auto_resume_id = tex.id
-                return {"tex_doc_id": tex.id, "pdf_doc_id": pdf.id, "name": pdf.name, "reused": True}
+                return {"tex_doc_id": tex.id, "pdf_doc_id": pdf.id, "name": pdf.name, "reused": True, "papers": papers.wanted(s, pdf)}
         jd = body.jd.strip() if len(body.jd.strip()) >= 300 else (j.description or "").strip()
         if len(jd) > len(j.description or ""):
             j.description = jd[:20000]
@@ -222,8 +224,9 @@ def resume(body: ResumeIn):
         raise HTTPException(422, "The resume didn't come out as one clean page. Open it in Resume Studio.")
     with db.session_scope() as s:
         _job(s, body.job_id).auto_resume_id = out["tex_doc_id"]
-        name = s.get(Document, out["pdf_doc_id"]).name
-    return {"tex_doc_id": out["tex_doc_id"], "pdf_doc_id": out["pdf_doc_id"], "name": name, "reused": False,
+        pdf = s.get(Document, out["pdf_doc_id"])
+        name, asked = pdf.name, papers.wanted(s, pdf)
+    return {"tex_doc_id": out["tex_doc_id"], "pdf_doc_id": out["pdf_doc_id"], "name": name, "reused": False, "papers": asked,
             "cost": (out.get("run") or {}).get("cost"), "missing": out.get("missing", [])[:8]}
 
 

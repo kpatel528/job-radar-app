@@ -341,41 +341,53 @@ LETTER_SCHEMA = {"type": "object", "properties": {"paragraphs": {"type": "array"
                  "required": ["paragraphs", "facts_used"], "additionalProperties": False}
 
 
-def build_cover_letter(s, settings, job_id: int) -> Document:
-    job = s.get(Job, job_id)
+def build_cover_letter(s, settings, job_id: int | None, source: dict | None = None, tex_doc_id: int | None = None) -> Document:
+    """For a saved job, or for a resume built from a pasted posting (`source`: its company, title and jd)."""
+    job, src = s.get(Job, job_id) if job_id else None, source or {}
+    company, title = (job.company.name, job.title) if job else (src.get("company") or "the company", src.get("title") or "the position")
+    places, posting = (job.locations or []) if job else [], max([(job.description or "") if job else "", src.get("jd") or ""], key=len)
     bk = B.load()
     facts = "\n".join(f"[{e['title']}] " + B.entry_facts_text(e).replace("\n", " | ") for e in bk["entries"])[:9000]
     system = ("Write a one-page cover letter body (3-4 short paragraphs, max 320 words total) for the candidate. Use ONLY the facts "
               "provided; never invent employers, titles, metrics, tools or results. Plain professional Canadian English. No greeting "
               "or sign-off (added by the template). List the facts you used.")
-    user = f"JOB: {job.title} at {job.company.name}\nLOCATION: {', '.join(job.locations or [])}\nPOSTING:\n{(job.description or '')[:6000]}\n\nCANDIDATE FACTS:\n{facts}\n\nEDUCATION: {bk.get('education')}"
-    data = writer.generate(s, settings, system, user, LETTER_SCHEMA, "cover_letter", max_tokens=2000)
+    user = f"JOB: {title} at {company}\nLOCATION: {', '.join(places)}\nPOSTING:\n{posting[:6000]}\n\nCANDIDATE FACTS:\n{facts}\n\nEDUCATION: {bk.get('education')}"
+    data = writer.generate(s, settings, system, user, LETTER_SCHEMA, "cover_letter", max_tokens=8000)
     verified_all = "\n".join(B.entry_facts_text(e) for e in bk["entries"]) + str(bk.get("education"))
-    problems = []
-    for p in data["paragraphs"]:
-        extra = B.numbers(p) - B.numbers(verified_all)
-        if extra:
-            problems.append(f"numbers not in bank: {', '.join(sorted(extra))}")
-        unk = set(detect_skills(p)) - set(detect_skills(verified_all + " ".join(sl for l in bk.get("skill_lines", []) for sl in l["items"])))
-        if unk:
-            problems.append(f"skills not in bank: {', '.join(sorted(unk))}")
-    app = s.execute(select(Application).where(Application.job_id == job_id)).scalar_one_or_none()
-    if not app:
+    known = set(detect_skills(verified_all + " ".join(sl for l in bk.get("skill_lines", []) for sl in l["items"])))
+    said = title + " " + company  # the job's own name may hold a number, such as "Summer 2027"
+
+    def unsupported(paragraphs: list[str]) -> list[str]:
+        out = []
+        for p in paragraphs:
+            if extra := B.numbers(p) - B.numbers(verified_all) - B.numbers(said):
+                out.append(f"numbers not in bank: {', '.join(sorted(extra))}")
+            if unk := set(detect_skills(p)) - known:
+                out.append(f"skills not in bank: {', '.join(sorted(unk))}")
+        return out
+    problems = unsupported(data["paragraphs"])
+    if problems:  # one more try, told what to take out
+        again = writer.generate(s, settings, system, f"{user}\n\nYOUR LAST DRAFT:\n" + "\n\n".join(data["paragraphs"]) + "\n\nIt mentions things the facts don't support. Rewrite it without them: "
+                                + "; ".join(problems), LETTER_SCHEMA, "cover_letter", max_tokens=8000)
+        if len(left := unsupported(again["paragraphs"])) < len(problems):
+            data, problems = again, left
+    app = s.execute(select(Application).where(Application.job_id == job_id)).scalar_one_or_none() if job else None
+    if job and not app:
         app = Application(job_id=job_id, stage="Preparing", jd_snapshot=job.description)
         s.add(app)
         s.flush()
-    tex = latex.render_letter(bk["contact"], datetime.now(TZ).strftime("%B %-d, %Y"), [job.company.name, ", ".join((job.locations or [])[:1])],
+    tex = latex.render_letter(bk["contact"], datetime.now(TZ).strftime("%B %-d, %Y"), [x for x in (company, ", ".join(places[:1])) if x],
                               data["paragraphs"], settings["latex"].get("template_tex", ""))
-    stem = f"Cover_Letter_{re.sub(r'[^A-Za-z0-9]+', '', job.company.name)[:20]}"
+    stem = f"Cover_Letter_{re.sub(r'[^A-Za-z0-9]+', '', company)[:20]}"
     out_pdf = Path(tempfile.mkdtemp()) / f"{stem}.pdf"
     ok, msg = latex.compile_tex(tex, out_pdf)
     checks = latex.check_pdf(out_pdf, bk["contact"].get("name", "")) if ok else {"compiled": False, "error": msg}
     checks.pop("fill_pct", None)
     if ok:
         checks["issues"] = [i for i in checks.get("issues", []) if "full" not in i]
-    meta = {"job_id": job_id, "paragraphs": data["paragraphs"], "facts_used": data["facts_used"], "claim_problems": problems, "checks": checks}
+    meta = {"job_id": job_id, "tex_doc_id": tex_doc_id, "paragraphs": data["paragraphs"], "facts_used": data["facts_used"], "claim_problems": problems, "checks": checks}
     content = out_pdf.read_bytes() if ok else tex.encode()
-    d = documents.store(s, "cover_letter", f"{stem}.pdf" if ok else f"{stem}.tex", content, app.id, meta=meta)
+    d = documents.store(s, "cover_letter", f"{stem}.pdf" if ok else f"{stem}.tex", content, app.id if app else None, meta=meta)
     if out_pdf.exists():
         out_pdf.unlink()
     return d

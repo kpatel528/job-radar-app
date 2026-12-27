@@ -1308,12 +1308,16 @@ settingsTabs.extension = async (el, key = "") => {
   const [st, ad] = await Promise.all([api("/api/extension"), api("/api/advance")]), t = ad.today;
   const made = `${t.built} ${t.built === 1 ? "resume" : "resumes"} made today${t.cost ? ` for $${t.cost.toFixed(2)}` : ""}`;
   el.innerHTML = `<div class="card"><h2>Connect the job form extension</h2>
-      <p class="small">The extension reads your apply list, has Resume Studio build a resume for each job, fills the form and stops before Submit. It uses its own key, which can't open your settings, API keys or documents.</p>
+      <p class="small">The extension reads your apply list, has Resume Studio build a resume for each job, fills the form and stops before Submit. It uses its own key, which can't open your settings, API keys or other documents.</p>
       <p class="small">${st.connected ? `<span class="dot ok"></span> A key is active since ${fmtDate(st.since)}.` : `<span class="dot"></span> Not connected yet.`}</p>
       ${key ? `<label class="field"><span>Your key. It is shown only once: copy it, open the extension's “My details” page and paste it under “Job Radar”.</span><input id="exKey" readonly value="${esc(key)}"></label>` : ""}
       <div class="actionbar">${key ? `<button class="primary" id="exCopy">Copy key</button>` : `<button class="primary" id="exNew">${st.connected ? "Make a new key" : "Make a key"}</button>`}
         ${st.connected ? `<button class="danger" id="exOff">Disconnect</button>` : ""}</div>
       ${st.connected && !key ? `<p class="tiny muted">A new key replaces the old one straight away.</p>` : ""}</div>
+    <div class="card"><h2>Cover letter and transcript</h2>
+      <p class="small">When a posting asks for them, the extension can add a cover letter written for that job and your transcript, in one PDF if that is what the posting wants. Read the letter before you submit.</p>
+      <label class="check"><input type="checkbox" id="exTr" ${st.transcript ? "checked" : ""}> Let the extension attach my transcript</label>
+      <p class="tiny muted">${st.has_transcript ? "Used only where a form or posting asks for it, and never sent to the AI. While this is on, the extension's key can fetch your transcript." : "Add your transcript as a PDF on the Documents page first."}</p></div>
     <div class="card"><h2>Resumes made in advance</h2>
       <p class="small">Every hour, ${state.me.cloud ? "even with your computer off, " : ""}Job Radar makes the resume for jobs posted in the last 24 hours, best match first. It needs the whole job description. Where it can't read that, the resume is made when you open the job with the extension.</p>
       <label class="check"><input type="checkbox" id="adOn" ${ad.on ? "checked" : ""}> Make resumes in advance</label>
@@ -1328,6 +1332,7 @@ settingsTabs.extension = async (el, key = "") => {
   $("#adSave").onclick = async () => {
     try { await api("/api/advance", { method: "PUT", body: JSON.stringify({ on: $("#adOn").checked, most: +$("#adMost").value || 1 }) }); } catch (x) { return toast(x.message, "err"); }
     toast("Saved", "ok"); settingsTabs.extension(el); };
+  $("#exTr").onchange = async (e) => { try { await api("/api/extension/papers", { method: "PUT", body: JSON.stringify({ transcript: e.target.checked }) }); toast("Saved", "ok"); } catch (x) { e.target.checked = !e.target.checked; toast(x.message, "err"); } };
   if ($("#exCopy")) $("#exCopy").onclick = () => { navigator.clipboard.writeText(key); toast("Copied", "ok"); };
   if ($("#exNew")) $("#exNew").onclick = async () => { if (st.connected && !confirm("Replace the key the extension uses now?")) return; settingsTabs.extension(el, (await api("/api/extension/key", { method: "POST" })).key); };
   if ($("#exOff")) $("#exOff").onclick = async () => { await api("/api/extension/key", { method: "DELETE" }); toast("Disconnected"); settingsTabs.extension(el); };
