@@ -570,3 +570,32 @@ def test_two_names_for_one_company_are_suggested_once(web, monkeypatch):
     lead()
     lead(name="Fernway Technologies Group")
     assert network.prepare({"near": 5}, NOW)["added"] == 1
+
+
+LI = "https://www.linkedin.com/"
+
+
+@pytest.mark.parametrize("links,want", [
+    ([LI + "company/fernway-labs/"], "company/fernway-labs"), (["https://ca.linkedin.com/company/Fernway?trk=x"], "company/fernway"), ([LI + "company/12345"], "company/12345"),
+    ([LI + "company/partner", LI + "company/partner", LI + "company/fernwayhq/about"], "company/fernwayhq"), ([LI + "company/partner", LI + "company/other"], ""),
+    ([LI + "in/mira-s", "https://evil.test/linkedin.com/company/fernway"], ""), ([], "")])
+def test_the_linkedin_page_comes_from_their_own_site(links, want):
+    page = network._Page("".join(f'<a href="{x}">in</a>' for x in links))
+    assert network.linkedin_page([page], "Fernway Inc.") == want
+
+
+def test_structured_data_can_name_the_linkedin_page():
+    page = network._Page('<script type="application/ld+json">{"sameAs":["https:\\/\\/www.linkedin.com\\/company\\/fernway"]}</script>')
+    assert network.linkedin_page([page], "Fernway") == "company/fernway"
+
+
+def test_every_suggestion_links_to_the_company_on_linkedin(web, monkeypatch, client):
+    ai(monkeypatch)
+    web[0]["/"] = (200, HOME.replace("</body>", f'<a href="{LI}company/fernway/">LinkedIn</a></body>'))
+    lead()
+    network.prepare({"near": 1}, NOW)
+    p = client.get("/api/network").json()["people"][0]
+    assert p["company_linkedin"] == LI + "company/fernway/" and p["company_page"]
+    r = client.post("/api/network/search", json={"company": "Quill & Co"}).json()
+    assert r["linkedin"] == LI + "search/results/companies/?keywords=Quill+%26" + r["linkedin"].split("%26")[1] and not r["linkedin_page"]
+    assert not any("linkedin.com" in x for x in web[1])

@@ -19,7 +19,7 @@ import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
-from urllib.parse import quote_plus, unquote, urljoin, urlsplit
+from urllib.parse import quote, quote_plus, unquote, urljoin, urlsplit
 
 import httpx
 from sqlalchemy import func, select
@@ -632,6 +632,31 @@ def _seniority(role: str, mode: str, kind: str = "person", source: str | None = 
     return _RANK[mode].index(k) if k in _RANK[mode] else 9
 
 
+_LI_PAGE = re.compile(r"^(?:https?:)?//(?:[a-z]{2,3}\.)?linkedin\.com/(company|school|showcase)/([^/?#\s\"\\]+)", re.I)
+
+
+def linkedin_page(pages: list[_Page], company: str) -> str:
+    """The LinkedIn page a company's own website links to, as "company/name". When it links to several (partners, customers), only the one that carries its name."""
+    found = Counter()
+    for p in pages:
+        for href in [h for h, _ in p.links] + re.findall(r'"((?:https?:)?//[^"]*linkedin\.com/[^"]+)"', " ".join(p.ld).replace("\\/", "/")):
+            m = _LI_PAGE.match(href.strip())
+            if m:
+                found[f"{m[1].lower()}/{unquote(m[2]).lower()}"] += 1
+    squeeze = lambda t: re.sub(r"[^a-z0-9]", "", t.lower())  # noqa: E731
+    words = norm_company(company).split()
+    named = [k for k, _ in found.most_common() if words and squeeze(words[0]) and squeeze(words[0]) in squeeze(k.split("/")[1])]
+    return named[0] if named else next(iter(found)) if len(found) == 1 else ""
+
+
+def company_link(lead: Lead) -> str:
+    """Their LinkedIn page, or a company search. Only a link for you: Job Radar never opens it."""
+    if lead.linkedin:
+        kind, _, slug = lead.linkedin.partition("/")
+        return f"https://www.linkedin.com/{kind}/{quote(slug, safe='')}/"
+    return "https://www.linkedin.com/search/results/companies/?keywords=" + quote_plus(LEGAL.sub("", lead.name))
+
+
 def look_at(name: str, site: str, mode: str, everyone: bool = False) -> dict:
     """Read a few public pages of one company website: five, or eight to list everyone useful. {state, people, desc, refuses}"""
     base = domain(site)
@@ -706,7 +731,7 @@ def look_at(name: str, site: str, mode: str, everyone: bool = False) -> dict:
     if refuses:
         best = [{**p, "email": ""} for p in best if p["kind"] == "person"]
     return {"state": "ok", "people": best, "desc": pages[0][1].desc[:400], "refuses": refuses, "says": _says([p for _, p, _ in pages], name, [p["name"] for p in people.values()]),
-            "town": _address(pages)}
+            "town": _address(pages), "linkedin": linkedin_page([p for _, p, _ in pages], name)}
 
 
 _ADDRESS = re.compile(r"\b(" + "|".join(re.escape(t) for t in sorted(TOWNS, key=len, reverse=True)) + r")\b,?\s*(?:ON\b|Ontario\b)", re.I)
@@ -870,6 +895,8 @@ def _learn(lead: Lead, r: dict) -> None:
         lead.what = first or None
     if not lead.town and r.get("town"):
         lead.town = r["town"]
+    if "linkedin" in r:
+        lead.linkedin = r["linkedin"][:200] or lead.linkedin or ""
 
 
 def _safe_look(name: str, site: str, mode: str, everyone: bool = False) -> dict:
@@ -1194,7 +1221,7 @@ def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "
         if lead and lead.status == "no":
             raise ValueError(f"Someone at {lead.name} said no, so that company stays off your list.")
         site = typed or (lead.website if lead else None) or p["site"]
-        known = "\n" in ((lead.what if lead else None) or "") and not typed
+        known = bool(lead) and "\n" in (lead.what or "") and lead.linkedin is not None and not typed
     site = site or (None if met else find_site(company))
     need = not p["email"] and not met
     seen = _safe_look(company, site, mode, True) if site and (need or not known) else {}
@@ -1211,7 +1238,7 @@ def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "
             lead = Lead(norm_name=norm_company(company), name=company[:200], mode=mode, source="Added by you", reasons=[])
             s.add(lead)
         if typed and typed != lead.website:
-            lead.what = None
+            lead.what = lead.linkedin = None
         lead.website, lead.status = typed or lead.website or site, "picked"
         _learn(lead, seen)
         lead.refuses = bool(seen["refuses"] if "refuses" in seen else lead.refuses)
@@ -1321,7 +1348,7 @@ def search_company(company: str, site: str = "", mode: str = "near") -> dict:
             lead = Lead(norm_name=norm_company(company), name=company[:200], mode=mode, source="Added by you", reasons=[], status="skipped", note="Searched by you")
             s.add(lead)
         elif typed and known and domain(typed) != domain(known):  # the other website belonged to someone else
-            lead.what = None
+            lead.what = lead.linkedin = None
             for c in s.execute(select(Contact).where(Contact.lead_id == lead.id, Contact.picked_on.is_(None), Contact.status == "new")).scalars():
                 s.delete(c)
         lead.website, lead.checked_at = site or lead.website, utcnow()
@@ -1342,7 +1369,7 @@ def options(s, lead: Lead) -> dict:
         people.append({"id": c.id, "name": w["name"], "role": c.role or "", "kind": c.kind, "email": "" if lead.refuses else w["email"], "source_url": c.source_url, "reader": k, "label": label, "why": why,
                        "rank": _seniority(c.role or "", lead.mode, c.kind, c.source_url), "status": c.status, "listed": bool(c.picked_on) and c.status != "skipped" and (not before or yours(w))})
     people.sort(key=lambda p: (p["rank"], not p["email"], p["name"]))
-    return {"id": lead.id, "name": lead.name, "website": lead.website, "town": lead.town, "mode": lead.mode, "about": (lead.what or "").split("\n")[0][:240], "hiring": lead.hiring, "refuses": lead.refuses, "wrote": before,
+    return {"id": lead.id, "name": lead.name, "website": lead.website, "linkedin": company_link(lead), "linkedin_page": bool(lead.linkedin), "town": lead.town, "mode": lead.mode, "about": (lead.what or "").split("\n")[0][:240], "hiring": lead.hiring, "refuses": lead.refuses, "wrote": before,
             "people": people, "titles": [{"title": t, "url": search_link(lead.name, t, lead.mode)} for t in TITLES]}
 
 

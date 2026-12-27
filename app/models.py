@@ -281,6 +281,7 @@ class Lead(Base):
     mode: Mapped[str] = mapped_column(String, default="near")  # near|remote
     town: Mapped[str | None] = mapped_column(String, nullable=True)
     website: Mapped[str | None] = mapped_column(String, nullable=True)
+    linkedin: Mapped[str | None] = mapped_column(String, nullable=True)  # their page's name, from their own website; "" when it links to none
     size: Mapped[str | None] = mapped_column(String, nullable=True)
     what: Mapped[str | None] = mapped_column(Text, nullable=True)
     hiring: Mapped[str | None] = mapped_column(String, nullable=True)

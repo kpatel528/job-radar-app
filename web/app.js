@@ -766,7 +766,7 @@ function netCompany(c) {
       <div class="small">${p.role && p.kind !== "inbox" ? `${esc(p.role)}. ` : ""}<span class="muted">${esc(p.why)}</span></div>
       <div class="small">${p.email ? esc(p.email) : `<span class="muted">No published email</span>`}${/^https?:/.test(p.source_url || "") ? ` <a href="${esc(p.source_url)}" target="_blank" rel="noopener">${p.email ? "where it's published" : "where they're named"}</a>` : ""}</div></div>
     ${["sent", "replied", "bounced"].includes(p.status) ? `<span class="small muted">Already contacted</span>` : p.status === "no" ? `<span class="small muted">Said no</span>` : p.listed ? `<span class="small muted">On your list</span>` : `<button class="${p.reader === "top" || c.wrote ? "" : "primary"}" data-do="netChoose" data-a="${p.id}">Write to them</button>`}</div>`;
-  return `<section class="card ncard" aria-label="People at ${esc(c.name)}"><div class="nchead"><div><h2>${esc(c.name)}</h2><p class="small muted">${site ? `<a href="${esc(c.website)}" target="_blank" rel="noopener">${esc(site)}</a>` : "No website yet"}${c.town ? `, ${esc(c.town)}` : ""}${c.guessed ? ". Found by name, so check it's the right company." : ""}</p></div>
+  return `<section class="card ncard" aria-label="People at ${esc(c.name)}"><div class="nchead"><div><h2>${esc(c.name)}</h2><p class="small muted">${site ? `<a href="${esc(c.website)}" target="_blank" rel="noopener">${esc(site)}</a>` : "No website yet"}${c.town ? `, ${esc(c.town)}` : ""}${c.guessed ? ". Found by name, so check it's the right company." : ""}</p><p class="small">${netLi(c.linkedin, c.linkedin_page)}</p></div>
       <button class="ghost" data-do="netClose">Close</button></div>
     ${c.about ? `<p class="small">${esc(c.about)}</p>` : ""}
     ${c.refuses ? `<div class="banner">Their site says no unsolicited messages, so no emails are shown. A LinkedIn note is still fine.</div>` : ""}
@@ -822,10 +822,11 @@ async function netAskHunter(id, el) {
   catch (e) { toast(e.message, "err"); }
   if (netHere()) netDraw();
 }
+const netLi = (url, exact) => `<a href="${esc(url)}" target="_blank" rel="noopener">${exact ? "Company's LinkedIn page" : "Search for the company on LinkedIn"} ${icon("ext", 13)}</a>`;
 function netWho(p) {
   const site = p.website ? `<a href="${esc(p.website)}" target="_blank" rel="noopener">${esc(p.company)}</a>` : esc(p.company);
   const name = p.name || (p.kind === "inbox" ? "Company inbox" : p.kind === "search" ? "Find the right person" : p.role || "Unknown name");
-  return `<div class="t">${esc(name)}</div><div class="small">${p.role && p.role !== name ? `${esc(p.role)}, ` : ""}${site}${p.town && p.town !== "Remote" ? `, ${esc(p.town)}` : ""}</div>`;
+  return `<div class="t">${esc(name)}</div><div class="small">${p.role && p.role !== name ? `${esc(p.role)}, ` : ""}${site}${p.town && p.town !== "Remote" ? `, ${esc(p.town)}` : ""}</div><div class="small">${netLi(p.company_linkedin, p.company_page)}</div>`;
 }
 function netRow(p) {
   const m = p.message, canMail = p.email && !p.refuses, show = p.show || (canMail ? "email" : "note"), words = (show === "email" ? m.email : m.note).trim();

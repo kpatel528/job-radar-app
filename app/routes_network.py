@@ -22,7 +22,7 @@ router = APIRouter()
 def _out(c: Contact, lead: Lead, others: list, me: dict, done: dict) -> dict:
     w, m, due = network.who(c), network.draft(c, lead.name), outbox.follow_up_at(c)
     return {"id": c.id, "mode": c.mode, "kind": c.kind, "status": c.status, "name": w["name"], "role": c.role, "email": w["email"], "source_url": web_url(c.source_url),
-            "company": lead.name, "wrote": network.wrote(done, lead) if c.status == "new" else None, "rarely": network.reader(c.role, c.kind, c.source_url) == "top", "town": lead.town, "size": lead.size, "about": (lead.what or "").split("\n")[0], "website": web_url(lead.website), "from": lead.source, "reasons": lead.reasons or [],
+            "company": lead.name, "company_linkedin": network.company_link(lead), "company_page": bool(lead.linkedin), "wrote": network.wrote(done, lead) if c.status == "new" else None, "rarely": network.reader(c.role, c.kind, c.source_url) == "top", "town": lead.town, "size": lead.size, "about": (lead.what or "").split("\n")[0], "website": web_url(lead.website), "from": lead.source, "reasons": lead.reasons or [],
             "refuses": lead.refuses, "profile": bool(w.get("linkedin")), "by_hand": bool(w.get("by_hand")),
             "linkedin": "https://www.linkedin.com/in/" + quote(w["linkedin"], safe="") if w.get("linkedin") else network.search_link(lead.name, w["name"], c.mode),
             "others": [{"name": x["name"], "role": r, "linkedin": network.search_link(lead.name, x["name"], c.mode)} for x, r in others if x["name"]],
