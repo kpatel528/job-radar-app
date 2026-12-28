@@ -46,6 +46,9 @@ CATALOG: dict[str, dict] = {
                        "help": "Finds a work email from a LinkedIn link you paste, or by name and company. The free plan has 50 lookups a month; "
                                "one is used only when an address is found.",
                        "link": "https://hunter.io/api-keys", "placeholder": "40 letters and numbers"},
+    "firecrawl_api_key": {"label": "Firecrawl key", "group": "Networking",
+                          "help": "Finds people by company, position and city on the Network page, then their work email. It uses your Firecrawl credits, only when you press a button.",
+                          "link": "https://www.firecrawl.dev/app/api-keys", "placeholder": "fc-…"},
     "discord_bot_token": {"label": "Discord bot token", "group": "Discord bot",
                           "help": "Developer Portal → your app → Bot → Reset Token. Needed for Save/Dismiss buttons.",
                           "link": "https://discord.com/developers/applications", "placeholder": "MTE…"},
@@ -87,12 +90,16 @@ def get(name: str) -> str | None:
     if v:
         return v
     if _db_mode():
-        from . import db
+        from . import db, memo
         from .models import SecretValue
         try:
-            with db.session_scope() as s:
-                row = s.get(SecretValue, tenancy.key(name))
-                return _box().decrypt(row.value_enc.encode()).decode() if row else None
+            enc = memo.get("key", tenancy.key(name))
+            if enc is memo.MISSING:
+                with db.session_scope() as s:
+                    row = s.get(SecretValue, tenancy.key(name))
+                    enc = row.value_enc if row else None
+                memo.put("key", tenancy.key(name), enc)
+            return _box().decrypt(enc.encode()).decode() if enc else None
         except Exception:  # noqa: BLE001
             return None
     if runtime.CLOUD or not owner:
@@ -109,8 +116,9 @@ def set(name: str, value: str) -> None:  # noqa: A001
         raise ValueError("Unknown key name")
     value = value.strip()
     if _db_mode():
-        from . import db, tenancy
+        from . import db, memo, tenancy
         from .models import SecretValue
+        memo.drop("key", tenancy.key(name))
         with db.session_scope() as s:
             row = s.get(SecretValue, tenancy.key(name))
             enc = _box().encrypt(value.encode()).decode()
@@ -129,8 +137,9 @@ def delete(name: str) -> None:
     if name not in CATALOG:
         raise ValueError("Unknown key name")
     if _db_mode():
-        from . import db, tenancy
+        from . import db, memo, tenancy
         from .models import SecretValue
+        memo.drop("key", tenancy.key(name))
         with db.session_scope() as s:
             row = s.get(SecretValue, tenancy.key(name))
             if row:
@@ -148,8 +157,11 @@ def status() -> dict[str, bool]:
     from . import tenancy
     have = {k for k in KNOWN if tenancy.is_owner() and _env_value(k)}
     if _db_mode():
-        from . import db
+        from . import db, memo
         from .models import SecretValue
+        seen = {k: memo.get("key", tenancy.key(k)) for k in KNOWN}
+        if memo.MISSING not in seen.values():  # this page has read them all already
+            return {k: k in have or bool(seen[k]) for k in KNOWN}
         try:
             with db.session_scope() as s:
                 from sqlalchemy import select

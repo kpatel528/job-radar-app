@@ -173,7 +173,8 @@ def test_a_refused_address_is_never_connected_to(monkeypatch):
         security.fetch_public("https://x.example/a", {}, check=lambda u: False)
 
 
-def test_the_tick_makes_them_and_settings_show_it(made):
+def test_the_tick_makes_them_and_settings_show_it(made, monkeypatch):
+    monkeypatch.setattr(cron, "_tick_one", lambda *a, **k: {})  # by the real clock this would start a real job search at lunchtime
     _job("Intern", "https://x.example/1", **{**FRESH, "posted_at": datetime.now(timezone.utc) - timedelta(hours=1)})
     assert cron.tick()["resumes"]["built"] == 1
     from app.main import app

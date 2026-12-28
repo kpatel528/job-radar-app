@@ -7,9 +7,9 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from . import cron, db, mail
+from . import cron, db, mail, memo
 from .config import TZ, load_profile
-from .models import Application, ApplicationEvent, Assessment, Job, JobEmail, Run
+from .models import Application, ApplicationEvent, Assessment, Company, Job, JobEmail, Run
 from .pipeline import apply_score, upsert
 from .settings_store import get_settings
 from .sources.base import RawJob
@@ -26,12 +26,13 @@ def _get(s, eid: int) -> JobEmail:
 
 @router.get("/api/emails")
 def list_emails():
-    connected = mail.configured()
     with db.session_scope() as s:
+        memo.warm(s, settings=("app", cron.MARKS), keys=True)
+        connected = mail.configured()
         rows = s.execute(select(JobEmail).order_by(JobEmail.done, JobEmail.at.desc()).limit(500)).scalars().all()
-        apps = {a.id: a for a in s.execute(select(Application).where(Application.id.in_([e.application_id for e in rows if e.application_id]))).scalars()}
+        apps = {a.id: a for a in s.execute(select(Application.id, Application.stage, Application.outcome).where(Application.id.in_([e.application_id for e in rows if e.application_id])))}
         ids = {i for e in rows for i in [*(e.likely or []), e.job_id] if i}
-        jobs = {j.id: {"id": j.id, "title": j.title, "company": j.company.name} for j in s.execute(select(Job).where(Job.id.in_(ids))).scalars()}
+        jobs = {i: {"id": i, "title": title, "company": company} for i, title, company in s.execute(select(Job.id, Job.title, Company.name).join(Company, Company.id == Job.company_id).where(Job.id.in_(ids)))}
         today = datetime.now(TZ).date()
         out = []
         for e in rows:

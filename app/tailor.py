@@ -13,7 +13,7 @@ from rapidfuzz import fuzz
 from sqlalchemy import select
 
 from . import bank as B
-from . import documents, latex, llm, writer
+from . import documents, geo, latex, llm, writer
 from .config import TZ
 from .models import Application, Document, Job
 from .scoring import SYN, classify_track, detect_skills
@@ -345,7 +345,7 @@ def build_cover_letter(s, settings, job_id: int | None, source: dict | None = No
     """For a saved job, or for a resume built from a pasted posting (`source`: its company, title and jd)."""
     job, src = s.get(Job, job_id) if job_id else None, source or {}
     company, title = (job.company.name, job.title) if job else (src.get("company") or "the company", src.get("title") or "the position")
-    places, posting = (job.locations or []) if job else [], max([(job.description or "") if job else "", src.get("jd") or ""], key=len)
+    places, posting = list(dict.fromkeys(p for l in (job.locations or [] if job else []) if (p := geo.letter_place(l)))), max([(job.description or "") if job else "", src.get("jd") or ""], key=len)
     bk = B.load()
     facts = "\n".join(f"[{e['title']}] " + B.entry_facts_text(e).replace("\n", " | ") for e in bk["entries"])[:9000]
     system = ("Write a one-page cover letter body (3-4 short paragraphs, max 320 words total) for the candidate. Use ONLY the facts "

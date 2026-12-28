@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import threading
+import time
 from contextlib import contextmanager
 
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import DisconnectionError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from . import runtime
@@ -31,8 +33,30 @@ def make_engine(url: str | None = None):
             cur.execute("PRAGMA busy_timeout=5000")
             cur.close()
     else:  # Postgres (Neon / Vercel Postgres). Serverless: small pool, drop dead connections.
-        eng = create_engine(url, pool_pre_ping=True, pool_size=3, max_overflow=7, pool_recycle=280)
+        eng = create_engine(url, pool_size=3, max_overflow=7, pool_recycle=280)
+        _ping_when_idle(eng)
     return eng
+
+
+IDLE = 5  # seconds. A connection used more recently than this is taken as alive.
+
+
+def _ping_when_idle(eng) -> None:
+    """Drop dead connections, as pool_pre_ping does, but only ask about one that has been lying around. A page that opens
+    several sessions paid an extra trip for each. Wall-clock time, because a frozen serverless instance stops the other clock."""
+    @event.listens_for(eng, "checkin")
+    def _used(dbapi_conn, record):
+        record.info["used"] = time.time()
+
+    @event.listens_for(eng, "checkout")
+    def _check(dbapi_conn, record, proxy):
+        if "used" in record.info and not 0 <= time.time() - record.info["used"] < IDLE:
+            try:
+                alive = eng.dialect.do_ping(dbapi_conn)
+            except eng.dialect.dbapi.Error:
+                alive = False
+            if not alive:
+                raise DisconnectionError()  # the pool throws it away and hands out a new one
 
 
 MIGRATION = 1  # raise when a step in _migrate changes without a change in models.py

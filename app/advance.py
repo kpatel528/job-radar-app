@@ -199,7 +199,7 @@ def _one(job_id: int, now: datetime) -> dict:
         if not describe(job_id):
             out = {"state": "no_text"}
         else:
-            r = resume(ResumeIn(job_id=job_id))
+            r = resume(ResumeIn(job_id=job_id, ahead=True))
             out = {"state": "built", "cost": r.get("cost") or 0.0}
     except HTTPException as e:
         if e.status_code == 402:  # no money left: not this job's fault

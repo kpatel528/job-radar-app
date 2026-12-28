@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
@@ -208,21 +209,21 @@ def _fact_library(bk: dict) -> tuple[str, dict, list[str]]:
     return text, facts, list(dict.fromkeys(skills))
 
 
-def _call_model(s, settings, model_id: str, library: str, jd: str, company: str, title: str, extra: str = "") -> tuple[dict, dict]:
-    """Ask the chosen model for a plan (`extra`: the correction round). Returns (plan, run info: model, cost, seconds, tokens)."""
+def _call_model(s, settings, model_id: str, library: str, jd: str, company: str, title: str, extra: str = "", fast: bool = False) -> tuple[dict, dict]:
+    """Ask the chosen model for a plan (`extra`: the correction round, which gets the longer thinking). Returns (plan, run info: model, cost, seconds, tokens)."""
     user = (f"Company: {company or '(read it from the posting)'}\nJob title: {title or '(read it from the posting)'}\n\n"
             f"JOB POSTING:\n{jd.strip()[:20000]}{extra}")
     provider, model = ai_models.split(model_id)
     pi, po = ai_models.price(model_id)
-    est = ((len(SYSTEM) + len(library) + len(user)) // 3) / 1e6 * pi + 9000 / 1e6 * po
+    est = (((len(SYSTEM) + len(library) + len(user)) // 3) / 1e6 * pi + 9000 / 1e6 * po) * (ai_models.FAST.get(model_id, 1) if fast else 1)
     budget.check(s, settings, "ai", est, confirmed=True)
     s.commit()  # hand the DB connection back while the AI works (up to a few minutes); parallel runs would exhaust the pool
     try:
-        plan, tin, tout, secs = ai_models.call(model_id, SYSTEM, library, user, SCHEMA)
+        plan, tin, tout, secs = ai_models.call(model_id, SYSTEM, library, user, SCHEMA, quick=not extra, fast=fast)
     except ai_models.ModelError as e:
         s.add(LLMCall(provider=provider, model=model, task="tailor", est_cost=est, status=f"error: {str(e)[:120]}"))
         raise
-    cost = ai_models.cost(model_id, tin, tout)
+    cost = ai_models.cost(model_id, tin, tout, fast)
     s.add(LLMCall(provider=provider, model=model, task="tailor", tokens_in=tin, tokens_out=tout, est_cost=est, cost=cost, status="ok"))
     budget.record(s, "ai", cost, f"tailor:{model}")
     return _normalize(plan), {"model": model_id, "model_label": ai_models.BY_ID[model_id]["label"], "cost": round(cost, 5),
@@ -623,7 +624,7 @@ def fit(bk: dict, plan: dict, settings: dict, out_pdf: Path) -> tuple[str, dict]
             continue
         max(pool, key=lambda c: (len(c["bullets"]), c in plan["projects"]))["bullets"].pop()
         cuts += 1
-    added = 0
+    added, page = 0, out_pdf.read_bytes()
     while not cuts and added < 6 and ch["pages"] == 1 and ch.get("fill_pct", 100) < 93:
         spare = _spare(bk, plan)
         if not spare:
@@ -636,44 +637,58 @@ def fit(bk: dict, plan: dict, settings: dict, out_pdf: Path) -> tuple[str, dict]
             spare[0]["bullets"].pop()
             break
         tex, ch, added = t2, c2, added + 1
-    best = (tex, ch)
-    for g in ("4.2pt", "4.6pt", "5.0pt", "5.6pt"):
-        if best[1]["pages"] > 1 or best[1].get("fill_pct", 100) >= 96.5:
-            break
-        tex = render(g)
-        ok, _ = latex.compile_tex(tex, out_pdf)
-        if not ok:
-            break
-        ch = {"compiled": True, **latex.check_pdf(out_pdf, name)}
-        if ch["pages"] != 1:
-            break
-        best = (tex, ch)
-    tex, ch = best
-    latex.compile_tex(tex, out_pdf)  # leave the chosen version on disk
+        page = out_pdf.read_bytes()
+    if ch["pages"] == 1 and ch.get("fill_pct", 100) < 96.5:  # the smallest gap that fills the page, found by halving: 2-3 tries, not up to 4
+        gaps, tried = ("4.2pt", "4.6pt", "5.0pt", "5.6pt"), {}
+        lo, hi = 0, len(gaps)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            t2 = render(gaps[mid])
+            ok, _ = latex.compile_tex(t2, out_pdf)
+            c2 = {"compiled": True, **latex.check_pdf(out_pdf, name)} if ok else {"pages": 9}
+            if c2["pages"] == 1:
+                tried[mid] = (t2, c2, out_pdf.read_bytes())
+            if c2["pages"] != 1 or c2.get("fill_pct", 100) >= 96.5:
+                hi = mid
+            else:
+                lo = mid + 1
+        tex, ch, page = tried.get(lo) or tried.get(lo - 1) or (tex, ch, page)
+    out_pdf.write_bytes(page)  # leave the chosen version on disk
     ch["bullets_cut"] = cuts
     ch["bullets_added"] = added
     ch["safe_spacing"] = safe
     return tex, ch
 
 
-# Role words short enough for a file name; the first that fits the title wins.
-_ROLES = (("DataSci", r"data scien"), ("DataEng", r"data engineer|etl"), ("BI", r"business intelligence|\bbi\b"), ("Data", r"data|analytics"),
-          ("ML", r"machine learning|\bml\b|\bai\b|artificial"), ("DevOps", r"devops|site reliab|\bsre\b|platform|infrastructure"), ("Cloud", r"cloud"),
-          ("Security", r"security|cyber"), ("Network", r"network"), ("QA", r"\bqa\b|quality|test"), ("Quant", r"quant"),
-          ("SWE", r"software|developer|full.?stack|back.?end|front.?end|programmer|\bweb\b"), ("IT", r"\bit\b|support|system|technolog"),
-          ("Analyst", r"analyst"), ("Research", r"research"))
+# Words a job title carries that say nothing about which job it is, and shorter forms for the long ones.
+_FILLER = re.compile(r"^(intern(ship)?s?|co|op|coop|student|summer|fall|winter|spring|new|grad(uate)?|program(me)?|months?|term|the|and|of|for|in|to|a|an|\d+)$", re.I)
+_SHORT = {"junior": "Jr", "senior": "Sr", "developer": "Dev", "development": "Dev", "engineer": "Eng", "engineering": "Eng", "associate": "Assoc", "technology": "Tech", "management": "Mgmt",
+          "quantitative": "Quant", "simulation": "Sim", "infrastructure": "Infra", "automation": "Auto"}
 
 
 def short_name(person: str, company: str, title: str) -> str:
-    """A resume file name that forms with tight limits accept, at most 32 characters + ".pdf": "PriyaMehta_Shopify_DataEng"."""
+    """A resume file name that forms with tight limits accept, at most 32 characters + ".pdf": "PriyaMehta_Shopify_DataEng".
+    The title is in it, so two resumes for one company can be told apart."""
     def camel(x):
         return "".join(w[:1].upper() + w[1:] for w in re.findall(r"[A-Za-z0-9]+", unicodedata.normalize("NFKD", x).encode("ascii", "ignore").decode()))
-    role = next((k for k, rx in _ROLES if re.search(rx, title, re.I)), "")
     words = re.sub(r"\([^)]*\)|\b(inc|ltd|llc|corp|corporation|limited|company|group|technologies|solutions|canada|the)\b\.?", " ", company, flags=re.I)
     firm = camel(words) or camel(company)
     names = person.split()
     who = camel(f"{names[0]} {names[-1]}" if len(names) > 1 else person)[:14]
-    return "_".join(x for x in (who, firm[:32 - len(who) - len(role) - 2], role) if x) or "Resume"
+    words = _title_words(title)
+    firm = firm[:max(8, min(14, 30 - len(who) - sum(map(len, words[:2]))))]  # a long company name gives way to the title
+    role, room = "", 32 - len(who) - len(firm) - 2
+    for w in words:
+        if role and len(role) + len(w) > room:
+            break
+        role += w[:room]
+    return "_".join(x for x in (who, firm, role) if x) or "Resume"
+
+
+def _title_words(title: str) -> list[str]:
+    plain = unicodedata.normalize("NFKD", re.sub(r"\([^)]*\)", " ", title)).encode("ascii", "ignore").decode()
+    kept = [w for w in re.findall(r"[A-Za-z0-9]+", plain) if not _FILLER.match(w)]
+    return [_SHORT.get(w.lower(), w[:1].upper() + w[1:]) for w in kept]
 
 
 def _store_result(s, application_id, company: str, title: str, tex: str, pdf: Path | None, meta: dict):
@@ -686,7 +701,9 @@ def _store_result(s, application_id, company: str, title: str, tex: str, pdf: Pa
     return tex_doc, pdf_doc
 
 
-def tailor(s, settings: dict, jd: str, company: str = "", title: str = "", url: str = "", model: str = "") -> dict:
+def tailor(s, settings: dict, jd: str, company: str = "", title: str = "", url: str = "", model: str = "", fast: bool | None = None) -> dict:
+    """`fast`: pay for the model's Fast mode; None: as chosen in Resume Studio."""
+    fast = settings.get("tailor_fast", False) if fast is None else fast
     if len((jd or "").strip()) < 200:
         raise ValueError("Paste the full job description (at least a few paragraphs).")
     bk = bankmod.load()
@@ -694,11 +711,11 @@ def tailor(s, settings: dict, jd: str, company: str = "", title: str = "", url: 
     if not facts:
         raise ValueError("Your facts are empty. Open Resume Studio → Your facts first.")
     model = model or ai_models.usable(settings)
-    plan, run = _call_model(s, settings, model, library, jd, company, title)
+    plan, run = _call_model(s, settings, model, library, jd, company, title, fast=fast)
 
     def ask(problems, draft):
         try:
-            better, r2 = _call_model(s, settings, model, library, jd, company, title, repair_note(problems, draft))
+            better, r2 = _call_model(s, settings, model, library, jd, company, title, repair_note(problems, draft), fast)
         except (ValueError, budget.BudgetExceeded):
             return None  # the first draft is still a good resume
         run.update({k: round(run.get(k, 0) + r2.get(k, 0), 5) for k in ("cost", "seconds", "tokens_in", "tokens_out")})
@@ -709,7 +726,9 @@ def tailor(s, settings: dict, jd: str, company: str = "", title: str = "", url: 
     plan, fixes = check(plan, bk, facts, allowed)
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / "resume.pdf"
+        t0 = time.monotonic()
         tex, checks = fit(bk, plan, settings, pdf)
+        run["page_seconds"] = round(time.monotonic() - t0, 1)
         meta = {"company": company, "title": title, "url": url, "jd": jd.strip()[:30000], "checks": checks, "fixes": fixes,
                 "matched": plan.get("matched_keywords", []), "missing": plan.get("missing_keywords", []),
                 "created": datetime.now(timezone.utc).isoformat(), "run": run}

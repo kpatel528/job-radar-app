@@ -209,8 +209,8 @@ def test_a_sheet_row_is_kept_without_a_job_word_in_its_title(monkeypatch):
     base = {**GTA, "Company": "Zorp", "Location / mode": "Toronto, ON"}
     sh = PublicSheet("abc", "gta")
     text = _csv("gta", {**base, "Role": "Consultant Intern (May 2027 - 4 Months) (148594)", "Apply URL": "https://zorp.test/148594"},
-                {**base, "Role": "Business Analyst, Summer 2027 (Co-op) - 4 Months (R260034906)", "Apply URL": site + "BA-4_R260034906-2"},
-                {**base, "Role": "Business Analyst, Summer 2027 (Co-op) - 8 Months (R260031559)", "Apply URL": site + "BA-8_R260031559"},
+                {**base, "Role": "Business Analyst, Summer 2027 (Co-op) - 4 Months (R100034906)", "Apply URL": site + "BA-4_R100034906-2"},
+                {**base, "Role": "Business Analyst, Summer 2027 (Co-op) - 8 Months (R100031559)", "Apply URL": site + "BA-8_R100031559"},
                 {**base, "Role": "2027 CAE, Summer Risk Analyst (4 months) (R-0000195800)", "Apply URL": site + "Risk_R-0000195800"},
                 {**base, "Role": "Senior Consultant (4 months)", "Apply URL": "https://zorp.test/2"},
                 {**base, "Role": "Consultant Intern, Berlin", "Location / mode": "Berlin, Germany", "Apply URL": "https://zorp.test/3"},
@@ -310,8 +310,10 @@ def test_resolve_never_opens_a_board_and_keeps_the_direct_link(ext, monkeypatch)
 # ---------------- names ----------------
 @pytest.mark.parametrize("company,title,want", [
     ("Shopify Inc.", "Data Engineer Intern, Summer 2027 (4 months)", "PriyaMehta_Shopify_DataEng"),
-    ("Royal Bank of Canada", "Quantitative Analyst", "PriyaMehta_RoyalBankOf_Quant"),
-    ("Société Générale", "Software Developer (New Grad)", "PriyaMehta_SocieteGenerale_SWE"),
+    ("NBK", "Junior Mainframe Developer Co-op Intern", "PriyaMehta_NBK_JrMainframeDev"),
+    ("NBK", "Junior Software Developer Co-op Intern", "PriyaMehta_NBK_JrSoftwareDev"),
+    ("Royal Bank of Canada", "Quantitative Analyst", "PriyaMehta_RoyalBan_QuantAnalyst"),
+    ("Société Générale", "Software Developer (New Grad)", "PriyaMehta_SocieteGe_SoftwareDev"),
     ("The Extremely Long Named Consulting Partnership of Toronto", "Cloud Intern", None),
     ("", "", "PriyaMehta"),
 ])
@@ -353,3 +355,26 @@ def test_page_links_follow_file_contents():
         html = _page(name).body.decode()
         for f in files:
             assert f"/static/{f}?v={hashlib.sha256((WEB_DIR / f).read_bytes()).hexdigest()[:10]}" in html
+
+
+def test_every_job_at_one_company_gets_its_own_file_name(ext):
+    """Four NBK resumes were all "..._SWE.pdf", so another job's file on the page passed for this one."""
+    from app.models import Company, Job
+    ref = "https://nbk.example.com/job/Toronto/Software-Developer_R1000"
+    jobs = [("Junior Mainframe Developer Co-op Intern", "31620-2"), ("Software Developer Co-op Intern", "31568"), ("Software Developer Co-op Intern", "31602")]
+    with db.session_scope() as s:
+        co = Company(name="NBK", norm_name="nbk")
+        s.add(co)
+        s.flush()
+        for n, (title, r) in enumerate(jobs):
+            j = Job(company_id=co.id, title=title, norm_title=title.lower(), canonical_key=f"nbk|{n}", apply_url=ref + r)
+            s.add(j)
+            s.flush()
+            tex = Document(kind="resume_tex", name="X_NBK_SWE.tex", meta={"company": "NBK", "title": title, "job_id": j.id})
+            s.add(tex)
+            s.flush()
+            s.add(Document(kind="resume", name="X_NBK_SWE.pdf", meta={"tex_doc_id": tex.id, "checks": {"pages": 1}}))
+            s.flush()
+    got = ext.get("/api/ext/resumes").json()["resumes"][::-1]
+    assert len({r["name"] for r in got}) == 3 and "JrMainframeDev" in got[0]["name"] and got[2]["name"].endswith("_2.pdf")
+    assert [r["ref"] for r in got] == ["R100031620", "R100031568", "R100031602"]

@@ -437,7 +437,7 @@ def owner_only() -> None:
 
 
 # ---------------- API keys (input boxes) ----------------
-ESSENTIAL_KEYS = ("anthropic_api_key", "theirstack_api_key", "discord_webhook", "gmail_address", "gmail_app_password", "hunter_api_key")
+ESSENTIAL_KEYS = ("anthropic_api_key", "theirstack_api_key", "discord_webhook", "gmail_address", "gmail_app_password", "hunter_api_key", "firecrawl_api_key")
 
 
 @router.get("/api/secrets")
@@ -502,6 +502,11 @@ def test_secret(name: str):
             r = httpx.get("https://generativelanguage.googleapis.com/v1beta/models", headers={"x-goog-api-key": v}, timeout=15)
         elif name == "hunter_api_key":
             r = httpx.get("https://api.hunter.io/v2/account", headers={"X-API-KEY": v}, timeout=15)
+        elif name == "firecrawl_api_key":
+            r = httpx.get("https://api.firecrawl.dev/v2/team/credit-usage", headers={"Authorization": f"Bearer {v}"}, timeout=15)
+            if r.status_code == 200:
+                left = (r.json().get("data") or {}).get("remainingCredits")
+                return {"ok": True, "detail": f"works, {left:,} credits left" if isinstance(left, (int, float)) else "works"}
         elif name == "github_token":
             r = httpx.get("https://api.github.com/user", headers={"Authorization": f"Bearer {v}"}, timeout=15)
         elif name == "discord_bot_token":

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import NoResultFound
 
-from . import cron, db, events, mail, network, outbox, secrets, tasks
+from . import cron, db, events, finder, mail, memo, network, outbox, secrets, tasks
 from .models import Contact, Event, Lead, utcnow
 from .normalize import norm_company
 from .security import web_url
@@ -23,7 +23,7 @@ def _out(c: Contact, lead: Lead, others: list, me: dict, done: dict) -> dict:
     w, m, due = network.who(c), network.draft(c, lead.name), outbox.follow_up_at(c)
     return {"id": c.id, "mode": c.mode, "kind": c.kind, "status": c.status, "name": w["name"], "role": c.role, "email": w["email"], "source_url": web_url(c.source_url),
             "company": lead.name, "company_linkedin": network.company_link(lead), "company_page": bool(lead.linkedin), "wrote": network.wrote(done, lead) if c.status == "new" else None, "rarely": network.reader(c.role, c.kind, c.source_url) == "top", "town": lead.town, "size": lead.size, "about": (lead.what or "").split("\n")[0], "website": web_url(lead.website), "from": lead.source, "reasons": lead.reasons or [],
-            "refuses": lead.refuses, "profile": bool(w.get("linkedin")), "by_hand": bool(w.get("by_hand")),
+            "refuses": lead.refuses, "profile": bool(w.get("linkedin")), "by_hand": bool(w.get("by_hand")), "via": w.get("via") or "", "verified": bool(w.get("verified")), "none": bool(w.get("none")),
             "linkedin": "https://www.linkedin.com/in/" + quote(w["linkedin"], safe="") if w.get("linkedin") else network.search_link(lead.name, w["name"], c.mode),
             "others": [{"name": x["name"], "role": r, "linkedin": network.search_link(lead.name, x["name"], c.mode)} for x, r in others if x["name"]],
             "message": m, **(outbox.render(c, lead, me, m["subject"], m["email"]) if c.status == "new" else {}),
@@ -36,23 +36,26 @@ def _out(c: Contact, lead: Lead, others: list, me: dict, done: dict) -> dict:
 def network_page():
     now = utcnow()
     with db.session_scope() as s:
+        memo.warm(s, settings=("app", cron.MARKS), files=("bank.yaml", "PROFILE.yaml"), keys=True)
         settings = get_settings(s)
-        rows = s.execute(select(Contact).where(Contact.picked_on.is_not(None), Contact.status != "skipped").order_by(Contact.picked_on.desc(), Contact.id).limit(400)).scalars().all()
+        pairs = s.execute(select(Contact, Lead).outerjoin(Lead, Lead.id == Contact.lead_id).where(Contact.picked_on.is_not(None), Contact.status != "skipped").order_by(Contact.picked_on.desc(), Contact.id).limit(400)).all()
+        rows, leads = [c for c, _ in pairs], {l.id: l for _, l in pairs if l}
         ids = {c.lead_id for c in rows}
-        leads = {l.id: l for l in s.execute(select(Lead).where(Lead.id.in_(ids))).scalars()}
         rest: dict[int, list] = {}
         for c in s.execute(select(Contact).where(Contact.lead_id.in_(ids), Contact.picked_on.is_(None))).scalars():
             rest.setdefault(c.lead_id, []).append((network.who(c), c.role))
-        done = network.written_to(s)  # once you wrote to someone, the others Job Radar suggested there are left out
+        history = network.history(s)
+        done = network.written_to(s, history)  # once you wrote to someone, the others Job Radar suggested there are left out
         rows = [c for c in rows if c.lead_id in leads and (c.status != "new" or not network.wrote(done, leads[c.lead_id]) or network.yours(network.who(c)))]
         _, marks = cron._marks(s)
         me = network.sender(settings)
+        picked, sent = network.today(s, now)
         return {"people": [_out(c, leads[c.lead_id], rest.get(c.lead_id, []), me, done) for c in rows],
                 "companies": {m: n for m, n in s.execute(select(Lead.mode, func.count()).where(Lead.status == "new").group_by(Lead.mode)).all()},
-                "found_at": marks.get("network_found"), "left_today": max(0, network.MAX_PER_DAY - network.used_today(s, now)), "limit": network.MAX_PER_DAY,
-                "hunter": bool(secrets.get("hunter_api_key")), "address": settings["network"].get("address", ""),
+                "found_at": marks.get("network_found"), "left_today": max(0, network.MAX_PER_DAY - picked), "limit": network.MAX_PER_DAY,
+                "hunter": bool(secrets.get("hunter_api_key")), "firecrawl": bool(secrets.get("firecrawl_api_key")), "address": settings["network"].get("address", ""),
                 "gmail": outbox.me_address() if mail.configured() else "", "replies_at": marks.get("network_replies"), "replies_error": marks.get("network_error"),
-                "sends_left": max(0, network.MAX_PER_DAY - outbox.sent_today(s, now)), **events.listed(s, now), "results": events.results(s, now)}
+                "sends_left": max(0, network.MAX_PER_DAY - sent), **events.listed(s, now), "results": events.results(s, now, history)}
 
 
 class Task(BaseModel):
@@ -88,6 +91,39 @@ def ask_hunter(lead_id: int):
         return network.ask_hunter(lead_id)
     except NoResultFound as e:
         raise HTTPException(404) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+class Finder(BaseModel):
+    company: str = Field("", max_length=160)
+    position: str = Field("", max_length=120)
+    city: str = Field("", max_length=80)
+    seniority: str = Field("", pattern="^(|" + "|".join(finder.SENIORITY) + ")$")
+    limit: int = Field(10, ge=1, le=25)
+    mode: str = Field("near", pattern="^(near|remote)$")
+    cursor: str = Field("", max_length=4000)
+
+
+@router.get("/api/network/finder")
+def finder_saved():
+    return {"people": finder.saved()}
+
+
+@router.post("/api/network/finder")
+def finder_search(body: Finder):
+    try:
+        return finder.search(body.company, body.position, body.city, body.seniority, body.limit, body.mode, body.cursor)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.post("/api/network/{cid}/find-email")
+def finder_email(cid: int):
+    with db.session_scope() as s:
+        _get(s, cid)
+    try:
+        return finder.email(cid)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 

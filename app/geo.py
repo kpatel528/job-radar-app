@@ -28,6 +28,26 @@ def is_canada(loc: str) -> bool:
     return any(c in l for c in CITIES) or any(p in l for p in PROVINCES.values())
 
 
+_TOWN_RX = re.compile(r"^(?!.*\bor\b.*,)\s*([A-Z][A-Za-zÀ-ÿ.' -]+?)\s*,\s*(" + "|".join(PROVINCES) + r")\b")
+
+
+def letter_place(loc: str) -> str:
+    """The town for a letter's address, or nothing. Employers also list office codes ("YNG, Canada") and street addresses."""
+    if m := _TOWN_RX.match(loc or ""):
+        return f"{m[1]}, {m[2]}"
+    if not is_canada(loc):
+        return ""
+    towns = {c.removesuffix(", on") for c in [*CITIES, *GTA_60KM]}
+    found = [m for c in towns if (m := re.search(rf"\b{re.escape(c)}\b", loc or "", re.I))]
+    if not found:
+        return ""
+    town = min(found, key=lambda m: (m.start(), -len(m[0])))[0]
+    one = len({m[0].lower() for m in found}) == 1  # "Toronto or Winnipeg, MB": the province may belong to the other town
+    prov = next((k for k, v in PROVINCES.items() if re.search(rf"\b{k}\b", loc) or re.search(rf"\b{v}\b", loc, re.I)), "") if one else ""
+    town = town.title() if town.isupper() or town.islower() else town
+    return f"{town}, {prov}" if prov else town
+
+
 def us_only(locs: list[str]) -> bool:
     """Every named place is in the US ("Remote" next to "United States" means remote inside the US)."""
     places = [l for l in locs or [] if l and l.strip().lower() != "remote"]

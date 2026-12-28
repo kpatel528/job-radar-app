@@ -41,6 +41,10 @@ MODELS: list[dict] = [
 BY_ID = {m["id"]: m for m in MODELS}
 DEFAULT = "openai:gpt-6.2-sol"  # close to Astra in the blind comparison with the stricter prompt, at 40% of the cost, 2026-12-24
 TYPICAL = (15000, 4000)  # tokens in/out of one tailoring run (measured on Opus, 2026-12-18)
+# Writing a resume with less thinking first: 24 seconds instead of 37, and a tie in a blind comparison on 4 postings (2026-12-28).
+# The prompt already makes the model fill in a worksheet before it writes. Only models that were compared are listed.
+QUICK = {"openai:gpt-6.2-sol"}
+FAST = {"openai:gpt-6.2-sol": 2}  # OpenAI's Fast mode: the same model, sooner, at this many times the price
 
 
 class ModelError(ValueError):
@@ -58,9 +62,9 @@ def price(model_id: str) -> tuple[float, float]:
     return BY_ID.get(model_id, {}).get("price", (5.0, 25.0))
 
 
-def cost(model_id: str, tin: int, tout: int) -> float:
+def cost(model_id: str, tin: int, tout: int, fast: bool = False) -> float:
     pi, po = price(model_id)
-    return tin / 1e6 * pi + tout / 1e6 * po
+    return (tin / 1e6 * pi + tout / 1e6 * po) * (FAST.get(model_id, 1) if fast else 1)
 
 
 def usable(settings: dict) -> str:
@@ -79,15 +83,17 @@ def catalog() -> list[dict]:
              "typical_cost": round(cost(m["id"], *TYPICAL), 4)} for m in MODELS]
 
 
-def call(model_id: str, system: str, library: str, user: str, schema: dict, max_tokens: int = 16000) -> tuple[dict, int, int, float]:
-    """Returns (parsed JSON, tokens in, tokens out incl. reasoning, seconds)."""
+def call(model_id: str, system: str, library: str, user: str, schema: dict, max_tokens: int = 16000, *, quick: bool = False, fast: bool = False) -> tuple[dict, int, int, float]:
+    """Returns (parsed JSON, tokens in, tokens out incl. reasoning, seconds). `quick`: think less first. `fast`: pay for Fast mode.
+    Both are ignored for models they weren't checked with."""
     provider, model = split(model_id)
     key = secrets.get(KEY[provider])
     if not key:
         raise ModelError(f"Add your {KEY_LABEL[provider]} in Settings → API keys to use {BY_ID[model_id]['label']}.")
     t0 = time.time()
     fn = {"anthropic": _anthropic, "openai": _openai, "gemini": _gemini, "openrouter": _openrouter}[provider]
-    text, tin, tout = fn(key, model, system, library, user, schema, max_tokens)
+    kw = {**({"reasoning": {"effort": "low"}} if quick and model_id in QUICK else {}), **({"service_tier": "fast"} if fast and model_id in FAST else {})}
+    text, tin, tout = fn(key, model, system, library, user, schema, max_tokens, **({"extra": kw} if kw else {}))
     try:
         data = json.loads(_strip_fence(text))
     except json.JSONDecodeError as e:
@@ -159,10 +165,10 @@ def _anthropic(key, model, system, library, user, schema, max_tokens):
     return next((b.text for b in r.content if b.type == "text"), ""), tin, u.output_tokens or 0
 
 
-def _openai(key, model, system, library, user, schema, max_tokens):
+def _openai(key, model, system, library, user, schema, max_tokens, extra=None):
     r = _post("https://api.openai.com/v1/responses", timeout=240, headers={"Authorization": f"Bearer {key}"},
                    json={"model": model, "instructions": system + "\n\nCANDIDATE FACT LIBRARY:\n" + library, "input": user,
-                         "max_output_tokens": max_tokens, "store": False,
+                         "max_output_tokens": max_tokens, "store": False, **(extra or {}),
                          "text": {"format": {"type": "json_schema", "name": "resume_plan", "schema": schema, "strict": True}}})
     if r.status_code >= 400:
         raise _http_error("openai", r)

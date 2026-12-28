@@ -29,6 +29,7 @@ DEFAULT_SETTINGS: dict = {
     "blocked_places": [],  # "US" and/or "QC": jobs offered only there are never kept
     "entry_level_only": True,  # only internships / co-ops / new-grad roles are eligible
     "tailor_model": "openai:gpt-6.2-sol",  # Resume Studio's default model (pick another in the Tailor tab)
+    "tailor_fast": False,  # OpenAI Fast mode for resumes you wait for: sooner, at twice the price. Never used for those made in advance
     "budget": {"total_monthly": 40.0, "data_monthly": 19.0, "ai_monthly": 21.0, "daily": 3.0, "confirm_single_request_over": 0.75},
     "quiet_hours": {"start": "23:00", "end": "08:00"},
     "part_time": {"center_lat": 43.6453, "center_lon": -79.3806, "radius_km": 60},  # Union Station (assumption)

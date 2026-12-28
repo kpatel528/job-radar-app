@@ -14,7 +14,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from . import budget, db, documents, tailor, tenancy, writer
+from . import bank, budget, db, documents, quick_tailor, tailor, tenancy, writer
 from .models import Document, Job, Setting
 from .settings_store import get_settings
 
@@ -62,6 +62,59 @@ def _source(s, pdf: Document) -> tuple[Document, dict, Job | None]:
     return tex, meta, s.get(Job, meta["job_id"]) if meta.get("job_id") else None
 
 
+def upload_names(s) -> dict[int, str]:
+    """{.tex id: file name, without .pdf} for every built resume. Older ones were all called "..._SWE", so the name is made from
+    the job each was built for, and two jobs with the same title at one company get a number. A resume keeps its name."""
+    col = Document.meta
+    rows = s.execute(select(Document.id, col["company"].as_string(), col["title"].as_string(), col["job_id"].as_string())
+                     .where(Document.kind == "resume_tex").order_by(Document.id)).all()
+    person, taken, out = bank.load().get("contact", {}).get("name", ""), {}, {}
+    for i, company, title, job in rows:
+        name = quick_tailor.short_name(person, company or "", title or "")
+        jobs = taken.setdefault(name, [])
+        who = str(job) if job else f"{company}|{title}"
+        if who not in jobs:
+            jobs.append(who)
+        n = jobs.index(who)
+        out[i] = f"{name[:29]}_{n + 1}" if n else name
+    return out
+
+
+def _letter_name(stem: str) -> str:
+    return f"CoverLetter_{stem.partition('_')[2] or stem}.pdf"
+
+
+_WORDY = {"excel", "go", "spring", "express", "react", "rest", "swift", "rust", "flask", "git", "bash"}  # also everyday words: only counted when written as a name
+
+
+def _mentions(jd: str, skill: str) -> bool:
+    core = re.sub(r"s$", "", skill) if len(skill) > 4 else skill
+    exact = len(skill) <= 2 or skill.lower() in _WORDY
+    return bool(re.search(rf"(?<![\w+#&]){re.escape(core)}s?(?![\w+#&])", jd, 0 if exact else re.I))
+
+
+def skills(tex: str, jd: str = "") -> list[str]:
+    """The skills printed on a resume, those the posting names first. Nothing is added from the posting."""
+    m = re.search(r"\\section\*?\{[^}]*skills[^}]*\}(.*?)(?=\\section|\\end\{document\}|\Z)", tex, re.S | re.I)
+    if not m:
+        return []
+    body = re.sub(r"(?<!\\)%.*", "", m[1])
+    main, inner = [], []
+    for part in re.split(r"\\textbf\{[^}]*:\s*\}\s*:?|\\textbf\{[^}]*\}\s*:", body)[1:]:
+        line = re.split(r"\}\s*\}|\\end\{|\\\\|\n\s*\n", part)[0]
+        line = re.sub(r"\\([&%#_$])", r"\1", re.sub(r"\\text(?:bf|it)\{([^}]*)\}", r"\1", line))
+        for item in re.split(r"[,;](?![^(]*\))", " ".join(line.split())):
+            name, _, extra = item.partition("(")  # "SQL (PostgreSQL, MS SQL Server)" is three skills
+            main.append(name)
+            inner += extra.rstrip(") ").split(",")
+    out: dict[str, str] = {}
+    for x in [*main, *inner]:
+        x = x.strip(" .")
+        if x and len(x) <= 40 and not re.search(r"[\\{}]", x):
+            out.setdefault(x.lower(), x)
+    return sorted(out.values(), key=lambda x: not _mentions(jd, x))
+
+
 def _resume(s, doc_id: int) -> Document:
     d = s.get(Document, doc_id)
     if not d or d.kind != "resume" or not (d.meta or {}).get("tex_doc_id"):  # only resumes Resume Studio built
@@ -91,11 +144,14 @@ def _letter(s, tex: Document, job: Job | None) -> Document | None:
 def wanted(s, pdf: Document) -> dict:
     """What this resume's posting asks for, and which of it is ready."""
     tex, meta, job = _source(s, pdf)
-    a = asks(max([meta.get("jd") or "", (job.description or "") if job else ""], key=len))
+    jd = max([meta.get("jd") or "", (job.description or "") if job else ""], key=len)
+    a = asks(jd)
     letter = _letter(s, tex, job)
     has = _transcript(s) is not None
-    return {"asks": a, "letter": {"id": letter.id, "name": letter.name} if letter else None,
-            "transcript": "none" if not has else "ready" if allowed(s) else "off", "name": f"{Path(pdf.name).stem}_Application.pdf"}
+    stem = upload_names(s).get(tex.id) or Path(pdf.name).stem
+    return {"asks": a, "letter": {"id": letter.id, "name": _letter_name(stem)} if letter else None,
+            "transcript": "none" if not has else "ready" if allowed(s) else "off", "name": f"{stem}_Application.pdf", "file": f"{stem}.pdf",
+            "skills": skills(documents.read(tex).decode("utf-8", "replace"), jd)}
 
 
 @router.get(PREFIX + "{doc_id}")
@@ -109,9 +165,9 @@ def make_letter(doc_id: int):
     """The cover letter for this resume's job: the one already written, else a new one from your saved facts (this uses your AI budget)."""
     with db.session_scope() as s:
         tex, meta, job = _source(s, _resume(s, doc_id))
-        d = _letter(s, tex, job)
+        d, name = _letter(s, tex, job), _letter_name(upload_names(s).get(tex.id) or "Resume")
         if d:
-            return {"id": d.id, "name": d.name, "reused": True}
+            return {"id": d.id, "name": name, "reused": True}
         try:
             d = tailor.build_cover_letter(s, get_settings(s), job.id if job else None, source=meta, tex_doc_id=tex.id)
         except (budget.BudgetExceeded, budget.NeedsConfirmation) as e:
@@ -119,7 +175,7 @@ def make_letter(doc_id: int):
         except writer.WriterUnavailable as e:
             raise HTTPException(400, str(e)) from e
         m = d.meta or {}
-        out = {"id": d.id, "name": d.name, "reused": False}
+        out = {"id": d.id, "name": name, "reused": False}
         bad = m.get("claim_problems") or ([] if (m.get("checks") or {}).get("pages") == 1 else ["it isn't one clean page"])
     if bad:  # kept in Job Radar for you to read, never handed to a form
         raise HTTPException(422, f"The cover letter needs you to look at it first ({'; '.join(bad)[:160]}). It is with this job in Job Radar.")

@@ -74,7 +74,8 @@ def test_the_number_of_queries_does_not_grow_with_the_rows(client):
     def measure():
         out = {}
         for p in PAGES:
-            client.get(p)  # the first call of a page may write its own marks
+            client.get(p)  # the first call of a page may write its own marks, which other pages read
+        for p in PAGES:
             out[p] = _count(lambda p=p: client.get(p).raise_for_status())
         return out
     _fill(10)

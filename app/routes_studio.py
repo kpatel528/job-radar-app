@@ -29,6 +29,7 @@ class TailorIn(BaseModel):
     job_id: int | None = None
     task_id: str | None = None
     model: str = ""
+    fast: bool | None = None  # None: as chosen in Resume Studio
 
 
 @router.post("/api/tailor")
@@ -46,7 +47,7 @@ def _tailor(body: TailorIn):
                 jd = jd or j.description or ""
                 company, title, url = company or j.company.name, title or j.title, url or (j.apply_url or "")
         try:
-            out = quick_tailor.tailor(s, get_settings(s), jd, company, title, url, model=body.model)
+            out = quick_tailor.tailor(s, get_settings(s), jd, company, title, url, model=body.model, fast=body.fast)
         except (ValueError, budget.BudgetExceeded, budget.NeedsConfirmation) as e:
             _err(e)
         if body.job_id:
@@ -61,8 +62,9 @@ def tailor_models():
         models = ai_models.catalog()
         if not tenancy.is_owner():  # the only AI key other accounts can add is Anthropic's
             models = [m for m in models if m["available"] or m["provider"] == "anthropic"]
-        default = ai_models.usable(get_settings(s))
-        return {"models": models, "default": default if any(m["id"] == default for m in models) else "anthropic:claude-sonnet-5-6"}
+        settings = get_settings(s)
+        default = ai_models.usable(settings)
+        return {"fast": settings["tailor_fast"], "fast_price": ai_models.FAST, "models": models, "default": default if any(m["id"] == default for m in models) else "anthropic:claude-sonnet-5-6"}
 
 
 class ModelIn(BaseModel):
@@ -77,6 +79,18 @@ def tailor_default_model(body: ModelIn):
     with db.session_scope() as s:
         update_settings(s, {"tailor_model": body.model})
     return {"default": body.model}
+
+
+class FastIn(BaseModel):
+    on: bool
+
+
+@router.put("/api/tailor/models/fast")
+def tailor_fast(body: FastIn):
+    from .settings_store import update_settings
+    with db.session_scope() as s:
+        update_settings(s, {"tailor_fast": body.on})
+    return {"fast": body.on}
 
 
 @router.get("/api/tailor")

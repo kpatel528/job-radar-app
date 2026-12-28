@@ -49,6 +49,8 @@ $("f").onsubmit = async (e) => {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { $("err").textContent = typeof j.detail === "string" ? j.detail : "That didn't work"; return; }
     next = mode === "signup" ? "/#settings" : new URLSearchParams(location.search).get("next") === "/widget" ? "/widget" : "/";
+    if (mode === "login" && next === "/") { const back = sessionStorage.getItem("jr.back") || ""; if (/^#[\w/]+$/.test(back)) next += back; } // the page you were on when you were signed out
+    sessionStorage.removeItem("jr.back");
     if (j.recovery_code) showCode(j.recovery_code); else location.href = next;
   } catch { $("err").textContent = "Job Radar can't be reached. Check your internet connection."; }
   finally { $("go").disabled = false; }

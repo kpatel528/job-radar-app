@@ -1,15 +1,20 @@
 """Blob storage in the database (cloud / shared mode). Each call uses its own short session."""
 from __future__ import annotations
 
-from . import db, tenancy
+from . import db, memo, tenancy
 from .models import Blob
 
 
 def get(key: str) -> bytes | None:
     key = tenancy.key(key)
-    with db.session_scope() as s:
-        b = s.get(Blob, key)
-        return bytes(b.data) if b else None
+    data = memo.get("file", key)
+    if data is memo.MISSING:
+        with db.session_scope() as s:
+            b = s.get(Blob, key)
+            data = bytes(b.data) if b else None
+        if len(data or b"") < 200_000:  # settings-sized files, not PDFs
+            memo.put("file", key, data)
+    return data
 
 
 def _put(s, key: str, data: bytes) -> None:
@@ -23,6 +28,7 @@ def _put(s, key: str, data: bytes) -> None:
 def put(key: str, data: bytes, s=None) -> None:
     """Pass the caller's session to write in the same transaction (needed on SQLite, nicer on Postgres)."""
     key = tenancy.key(key)
+    memo.drop("file", key)
     if s is not None:
         _put(s, key, data)
         return
@@ -32,6 +38,7 @@ def put(key: str, data: bytes, s=None) -> None:
 
 def delete(key: str, s=None) -> None:
     key = tenancy.key(key)
+    memo.drop("file", key)
     if s is not None:
         b = s.get(Blob, key)
         if b:

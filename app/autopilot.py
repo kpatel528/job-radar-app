@@ -176,6 +176,7 @@ class ResumeIn(BaseModel):
     jd: str = Field(default="", max_length=60000)
     task_id: str | None = None
     fresh: bool = False
+    ahead: bool = False  # nobody is waiting for it: never pay for the faster mode
 
 
 def _built(s, job_id: int) -> tuple[Document | None, Document | None]:
@@ -210,12 +211,12 @@ def resume(body: ResumeIn):
             tex, pdf = _built(s, j.id)
             if pdf:
                 j.auto_resume_id = tex.id
-                return {"tex_doc_id": tex.id, "pdf_doc_id": pdf.id, "name": pdf.name, "reused": True, "papers": papers.wanted(s, pdf)}
+                return {"tex_doc_id": tex.id, "pdf_doc_id": pdf.id, "name": (asked := papers.wanted(s, pdf))["file"], "reused": True, "papers": asked}
         jd = body.jd.strip() if len(body.jd.strip()) >= 300 else (j.description or "").strip()
         if len(jd) > len(j.description or ""):
             j.description = jd[:20000]
     try:
-        out = tailor_new(TailorIn(jd=jd, company=company, title=title, url=url, job_id=body.job_id, task_id=body.task_id))
+        out = tailor_new(TailorIn(jd=jd, company=company, title=title, url=url, job_id=body.job_id, task_id=body.task_id, fast=False if body.ahead else None))
     except HTTPException as e:
         if isinstance(e.__cause__, (budget.BudgetExceeded, budget.NeedsConfirmation)):  # tells the extension to stop the whole run
             raise HTTPException(402, str(e.__cause__)) from e
@@ -225,17 +226,28 @@ def resume(body: ResumeIn):
     with db.session_scope() as s:
         _job(s, body.job_id).auto_resume_id = out["tex_doc_id"]
         pdf = s.get(Document, out["pdf_doc_id"])
-        name, asked = pdf.name, papers.wanted(s, pdf)
+        asked = papers.wanted(s, pdf)
+        name = asked["file"]
     return {"tex_doc_id": out["tex_doc_id"], "pdf_doc_id": out["pdf_doc_id"], "name": name, "reused": False, "papers": asked,
             "cost": (out.get("run") or {}).get("cost"), "missing": out.get("missing", [])[:8]}
 
 
+_REF = re.compile(r"(?:^|[_/=])((?:JR|REQ|R)[-_]?\d{5,})(?!\d)", re.I)
+
+
+def _refs(s, texs) -> dict[int, str]:
+    """{job id: the employer's own number for the posting}, which tells apart two jobs with the same title."""
+    ids = {t.meta.get("job_id") for t in texs if (t.meta or {}).get("job_id")}
+    rows = s.execute(select(Job.id, Job.direct_url, Job.apply_url).where(Job.id.in_(ids))) if ids else []
+    return {i: m[1] for i, *urls in rows if (m := next((m for u in urls if (m := _REF.search(u or ""))), None))}
+
+
 @router.get(PREFIX + "resumes")
 def resumes():
-    """Every one-page resume Resume Studio has built, newest version per company and title. Names only; the files come one at a time."""
+    """Every one-page resume Resume Studio has built, newest version per job. Names only; the files come one at a time."""
     with db.session_scope() as s:
         texs = {d.id: d for d in s.execute(select(Document).where(Document.kind == "resume_tex")).scalars()}
-        out, seen = [], set()
+        out, seen, names, refs = [], set(), papers.upload_names(s), _refs(s, texs.values())
         for pdf in s.execute(select(Document).where(Document.kind == "resume").order_by(Document.id.desc()).limit(600)).scalars():
             m = pdf.meta or {}
             tex = texs.get(m.get("tex_doc_id"))
@@ -243,11 +255,11 @@ def resumes():
                 continue
             t = tex.meta or {}
             company, title = t.get("company") or "", t.get("title") or ""
-            key = (company.lower().strip(), title.lower().strip()) if company or title else pdf.name.lower()
+            key = (company.lower().strip(), title.lower().strip(), t.get("job_id") or "") if company or title else pdf.name.lower()
             if key in seen:
                 continue
             seen.add(key)
-            out.append({"id": pdf.id, "name": pdf.name, "company": company, "title": title, "job_id": t.get("job_id"), "at": _iso(pdf.created_at)})
+            out.append({"id": pdf.id, "name": f"{names.get(tex.id) or tex.name.removesuffix('.tex')}.pdf", "ref": refs.get(t.get("job_id")) or "", "company": company, "title": title, "job_id": t.get("job_id"), "at": _iso(pdf.created_at)})
         return {"resumes": out}
 
 

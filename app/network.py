@@ -790,10 +790,23 @@ def used_today(s, now: datetime) -> int:
     return s.execute(select(func.count()).select_from(Contact).where(Contact.picked_on == day)).scalar()
 
 
-def written_to(s) -> dict:
+def today(s, now: datetime) -> tuple[int, int]:
+    """(people picked today, letters sent today), in one trip."""
+    day = now.astimezone(TZ).date().isoformat()
+    return tuple(s.execute(select(func.count().filter(Contact.picked_on == day), func.count().filter(Contact.contacted_at >= _today_start(now))).select_from(Contact)).one())
+
+
+def history(s) -> list:
+    """Everyone you wrote to, with their company, oldest first."""
+    return s.execute(select(Contact, Lead).join(Lead, Lead.id == Contact.lead_id).where(Contact.status.in_(("sent", "replied", "no", "bounced"))).order_by(Contact.contacted_at)).all()
+
+
+def written_to(s, rows: list | None = None) -> dict:
     """The companies you wrote to, by id and by website (one company can be listed under two names), with who it was. A letter that bounced doesn't count."""
     out: dict = {}
-    for c, lead in s.execute(select(Contact, Lead).join(Lead, Lead.id == Contact.lead_id).where(Contact.status.in_(("sent", "replied", "no"))).order_by(Contact.contacted_at)):
+    for c, lead in history(s) if rows is None else rows:
+        if c.status == "bounced":
+            continue
         for k in (lead.id, domain(lead.website) if lead.website else None):
             if k:
                 out[k] = {"id": c.id, "name": who(c)["name"] or "the company inbox", "on": c.contacted_at.isoformat() if c.contacted_at else None}
@@ -1126,7 +1139,7 @@ def save_email(contact_id: int, email: str, linkedin: str = "") -> None:
         c = s.get(Contact, contact_id)
         if email and s.get(Lead, c.lead_id).refuses:
             raise ValueError("This company says it doesn't want unsolicited messages.")
-        w = {**who(c), "email": email, "by_hand": bool(email)}
+        w = {**who(c), "email": email, "by_hand": bool(email), "via": "", "verified": False}
         c.who_enc = secrets.encrypt(json.dumps({**w, "linkedin": handle} if handle else w))
 
 
@@ -1366,7 +1379,7 @@ def options(s, lead: Lead) -> dict:
     for c in s.execute(select(Contact).where(Contact.lead_id == lead.id, Contact.kind != "search").order_by(Contact.id)).scalars():
         w, k = who(c), reader(c.role, c.kind, c.source_url)
         label, why = READERS.get(k, ("Other work", "Works in another part of the company."))
-        people.append({"id": c.id, "name": w["name"], "role": c.role or "", "kind": c.kind, "email": "" if lead.refuses else w["email"], "source_url": c.source_url, "reader": k, "label": label, "why": why,
+        people.append({"id": c.id, "name": w["name"], "role": c.role or "", "kind": c.kind, "email": "" if lead.refuses else w["email"], "source_url": c.source_url, "reader": k, "label": label, "why": why, "via": w.get("via") or "",
                        "rank": _seniority(c.role or "", lead.mode, c.kind, c.source_url), "status": c.status, "listed": bool(c.picked_on) and c.status != "skipped" and (not before or yours(w))})
     people.sort(key=lambda p: (p["rank"], not p["email"], p["name"]))
     return {"id": lead.id, "name": lead.name, "website": lead.website, "linkedin": company_link(lead), "linkedin_page": bool(lead.linkedin), "town": lead.town, "mode": lead.mode, "about": (lead.what or "").split("\n")[0][:240], "hiring": lead.hiring, "refuses": lead.refuses, "wrote": before,

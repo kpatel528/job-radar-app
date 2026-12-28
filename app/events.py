@@ -282,9 +282,9 @@ def _chance(a: int, n: int, b: int, m: int) -> float:
     return sum(x for x in p if x <= mine * (1 + 1e-9))
 
 
-def results(s, now: datetime) -> dict:
+def results(s, now: datetime, history: list | None = None) -> dict:
     """Counts of what happened to your messages. Only people who had a week to answer are compared, so new ones don't drag a group down."""
-    rows = s.execute(select(Contact, Lead.name).join(Lead, Lead.id == Contact.lead_id).where(Contact.contacted_at.is_not(None), Contact.status.in_(("sent", "replied", "no", "bounced")))).all()
+    rows = [(c, lead.name) for c, lead in (network.history(s) if history is None else history) if c.contacted_at]
     seen, splits = [], {}
     for c, company in rows:
         if c.status == "bounced" or _utc(c.contacted_at) > now - timedelta(days=SETTLE_DAYS):

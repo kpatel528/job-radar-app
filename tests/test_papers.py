@@ -7,8 +7,8 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 from sqlalchemy import func, select
 
-from app import db, documents, papers, tailor
-from app.models import Application, Document
+from app import db, documents, geo, papers, tailor
+from app.models import Application, Document, Job
 from tests.test_autopilot import _job, client, ext  # noqa: F401
 
 ONE_PDF = "**To be considered, you must submit your cover letter, resume and unofficial transcript in ONE PDF document**"
@@ -70,7 +70,7 @@ def test_joined_in_the_order_the_posting_lists_them_and_never_stored_twice(built
     c, _, tex, pdf = built
     papers.allow(papers.AllowIn(transcript=True))
     got = c.get(f"/api/ext/papers/{pdf}").json()
-    assert got == {"asks": {"letter": True, "transcript": True, "one": True}, "letter": None, "transcript": "ready", "name": "PriyaMehta_Acme_Application.pdf"}
+    assert got == {"asks": {"letter": True, "transcript": True, "one": True}, "letter": None, "transcript": "ready", "name": "Acme_DataAnalyst_Application.pdf", "file": "Acme_DataAnalyst.pdf", "skills": []}
     assert c.get(f"/api/ext/papers/{pdf}/file?parts=letter,resume").status_code == 404
     _letter(tex)
     with db.session_scope() as s:
@@ -138,3 +138,49 @@ def test_a_letter_that_still_claims_too_much_is_never_attached(built, monkeypatc
     r = c.post(f"/api/ext/papers/{pdf}/cover-letter")
     assert r.status_code == 422 and "look at it first" in r.json()["detail"]
     assert c.get(f"/api/ext/papers/{pdf}").json()["letter"] is None
+
+
+@pytest.mark.parametrize("listed,town", [
+    ("YNG, Canada", ""), ("FCP, Canada", ""), ("Remote, Canada", ""), ("Remote in USA", ""), ("Cottage Grove, WI 53527, United States", ""), ("", ""),
+    ("Toronto, ON, CAN", "Toronto, ON"), ("Toronto, ON (100 King St W)", "Toronto, ON"), ("Saint-Hubert, QC J3Y 8Z8", "Saint-Hubert, QC"),
+    ("CAN, Ontario, Toronto, 200 Bloor Street East", "Toronto, ON"), ("RBC CENTRE, 155 WELLINGTON ST W:TORONTO", "Toronto"), ("Toronto or Winnipeg, MB", "Toronto")])
+def test_a_letter_is_addressed_to_a_town_never_an_office_code(listed, town):
+    assert geo.letter_place(listed) == town
+
+
+def test_an_office_code_reaches_neither_the_letter_nor_the_writer(built, monkeypatch):
+    c, jid, _, pdf = built
+    with db.session_scope() as s:
+        s.get(Job, jid).locations = ["YNG, Canada"]
+    seen, made = _fake_letter(monkeypatch, "I would like to join your team."), []
+    real = tailor.latex.render_letter
+    monkeypatch.setattr(tailor.latex, "render_letter", lambda *a: made.append(a[2]) or real(*a))
+    assert c.post(f"/api/ext/papers/{pdf}/cover-letter").status_code == 200
+    assert made == [["Acme"]] and "YNG" not in seen[0]
+
+
+TEX = r"""\section{Education} \textbf{School:} Python
+\section{Technical Skills}
+\begin{itemize}
+    \footnotesize{\item{
+    \textbf{Reporting \& Databases:} Excel (XLOOKUP, Pivot Tables), SQL (PostgreSQL), Power BI, C, C\#
+    }}
+    \footnotesize{\item{
+    \textbf{Data:} Python, R\&D tools, sql
+    }}
+\end{itemize}
+\section{Experience} \textbf{Built:} Haskell \end{document}"""
+
+
+def test_skills_come_off_the_resume_with_the_postings_first():
+    assert papers.skills(TEX) == ["Excel", "SQL", "Power BI", "C", "C#", "Python", "R&D tools", "XLOOKUP", "Pivot Tables", "PostgreSQL"]
+    got = papers.skills(TEX, "You excel in teams. Python and postgresql, C++ and Kubernetes needed.")
+    assert got[:2] == ["Python", "PostgreSQL"] and "Kubernetes" not in got and got[2] == "Excel"  # never copied from the posting
+    assert papers.skills("no such section") == [] and papers.skills(r"\section{Technical Skills} plain \end{document}") == []
+
+
+def test_a_resumes_skills_reach_the_extension(built):
+    c, _, tex_id, pdf = built
+    with db.session_scope() as s:
+        pdf2 = documents.store(s, "resume", "b.pdf", _pdf(200), meta={"tex_doc_id": documents.store(s, "resume_tex", "b.tex", TEX.encode(), meta={"jd": "Power BI"}).id}).id
+    assert c.get(f"/api/ext/papers/{pdf2}").json()["skills"][0] == "Power BI" and c.get(f"/api/ext/papers/{pdf}").json()["skills"] == []

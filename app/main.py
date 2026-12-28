@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import and_, false, func, or_, select
-from sqlalchemy.orm import object_session
+from sqlalchemy.orm import defer, joinedload, object_session
 from starlette.concurrency import run_in_threadpool
 
 from . import (
@@ -34,6 +34,7 @@ from . import (
     documents,
     liveness,
     mail,
+    memo,
     notify,
     observability,
     ops,
@@ -121,9 +122,12 @@ async def guard(request: Request, call_next):
     if not await run_in_threadpool(security.costly_ok, uid, request.method, path):
         return JSONResponse({"detail": "That's a lot in a short time. Wait a few minutes and try again."}, status_code=429, headers={"Retry-After": "300"})
     token = tenancy.set_current(uid)  # every query in this request is limited to this user's rows
+    seen = memo.start() if request.method == "GET" else None  # a page view only: anything that writes reads afresh
     try:
         return await call_next(request)
     finally:
+        if seen:
+            memo.stop(seen)
         tenancy.reset(token)
 
 
@@ -179,6 +183,10 @@ def _resume_pdf(j: Job) -> int | None:
     return pdf.id if pdf else None
 
 
+# What a list never shows. A page of jobs used to fetch every full description only to leave it out.
+HEAVY = [defer(getattr(Job, c)) for c in ("description", "breakdown", "explanation", "extraction")]
+
+
 def job_out(j: Job, full: bool = False) -> dict:
     d = {"id": j.id, "title": j.title, "company": j.company.name, "watchlist": j.company.watchlist, "locations": j.locations,
          "employment_type": j.employment_type, "term": j.term, "posted_at": _iso(j.posted_at), "first_seen_at": _iso(j.first_seen_at),
@@ -198,11 +206,13 @@ def job_out(j: Job, full: bool = False) -> dict:
 @app.get("/api/status")
 def status():
     with db.session_scope() as s:
-        settings = get_settings(s)
-        last = s.execute(select(Run).order_by(Run.id.desc())).scalars().first()
+        memo.warm(s, settings=("app", cron.MARKS), keys=True)
+        settings, uid = get_settings(s), tenancy.current()
+        last = s.execute(select(Run).order_by(Run.id.desc()).limit(1)).scalars().first()
         srcs = s.execute(select(Source)).scalars().all()
         counts = dict(s.execute(select(Application.stage, func.count()).where(Application.archived.is_(False)).group_by(Application.stage)).all())
-        latest_top = s.execute(select(func.max(Job.top_pick_run_id))).scalar()
+        latest_top, emails_todo = s.execute(select(select(func.max(Job.top_pick_run_id)).where(Job.user_id == uid).scalar_subquery(),
+                                                   select(func.count(JobEmail.id)).where(JobEmail.user_id == uid, JobEmail.done.is_(False)).scalar_subquery())).one()
         return {
             "last_run": None if not last else {"id": last.id, "kind": last.kind, "status": last.status, "started_at": _iso(last.started_at),
                                                "finished_at": _iso(last.finished_at), "stats": last.stats},
@@ -212,7 +222,7 @@ def status():
                          "baseline_taken_at": _iso(x.baseline_taken_at)} for x in srcs],
             "schedule": settings["schedule"],
             "reminders_due": reminders.due_list(s, horizon_days=2),
-            "emails_todo": s.execute(select(func.count()).select_from(JobEmail).where(JobEmail.done.is_(False))).scalar(),
+            "emails_todo": emails_todo,
             "mode": "cloud" if runtime.CLOUD else ("shared" if runtime.database_url() else "local"),
             "keys_where": secrets.where(), "last_tick": cron.last_tick(s),
             "login": runtime.login_required(),
@@ -313,7 +323,7 @@ def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new
                 raise HTTPException(404, "This list has changed. Reload the page.")
             where = [*where, beyond(c)]
         by = [Job.posted_at.desc().nulls_last()] if sort == "newest" else [Job.relevance.desc().nulls_last(), Job.first_seen_at.desc()]
-        rows = s.execute(select(Job).where(*where).order_by(*by, Job.id.desc()).limit(limit + 1)).scalars().all()
+        rows = s.execute(select(Job).options(joinedload(Job.company), *HEAVY).where(*where).order_by(*by, Job.id.desc()).limit(limit + 1)).scalars().all()
         more, rows = len(rows) > limit, rows[:limit]
         tallies = [func.count().filter(and_(*scope(t, show_ineligible))) for t in JOB_TABS]
         *counts, wide = s.execute(select(*tallies, func.count().filter(and_(*scope(tab, True)))).select_from(Job)).one()
@@ -386,7 +396,9 @@ def restore(job_id: int):
 @app.get("/api/applications")
 def applications(include_archived: bool = False):
     with db.session_scope() as s:
-        stmt = select(Application)
+        memo.warm(s, keys=True)
+        a_job = joinedload(Application.job)
+        stmt = select(Application).options(a_job.joinedload(Job.company), *[a_job.defer(getattr(Job, c)) for c in ("description", "breakdown", "explanation", "extraction")], defer(Application.jd_snapshot))
         if not include_archived:
             stmt = stmt.where(Application.archived.is_(False))
         out = []
