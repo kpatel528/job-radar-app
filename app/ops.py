@@ -15,7 +15,7 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from sqlalchemy import func, select
 
-from . import db, runtime, tenancy
+from . import chatgpt, db, runtime, tenancy
 from .bank import BANK_DIR
 from .config import DATA_DIR, PROFILE_PATH, ROOT, TZ
 from .documents import DOC_DIR
@@ -103,7 +103,7 @@ def inventory(s) -> dict:
     counts = s.execute(select(*[select(func.count()).select_from(t).where(t.c.user_id == tenancy.current()).scalar_subquery() for t in mine])).one()
     tables = [{"table": t.name, "rows": n} for t, n in zip(mine, counts, strict=True)]
     def size(p: Path):
-        return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
+        return p.stat().st_size if p.is_file() else sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
     if runtime.db_storage():
         from . import storage
         return {
@@ -126,6 +126,7 @@ def inventory(s) -> dict:
             {"what": "Documents (resumes, letters, packets, library)", "where": str(DOC_DIR), "bytes": size(DOC_DIR), "sensitive": "transcript encrypted"},
             {"what": "Profile", "where": str(PROFILE_PATH), "bytes": PROFILE_PATH.stat().st_size if PROFILE_PATH.exists() else 0, "sensitive": "yes (permit dates)"},
             {"what": "API keys + encryption key", "where": "macOS Keychain, service 'job-radar'", "bytes": None, "sensitive": "yes"},
+            {"what": "ChatGPT sign-in", "where": str(chatgpt.FILE), "bytes": size(chatgpt.FILE), "sensitive": "yes, never exported"},
             {"what": "Exports", "where": str(EXPORT_DIR), "bytes": size(EXPORT_DIR), "sensitive": "passphrase-encrypted"},
         ],
         "sent_to_ai": "Job descriptions, content-bank facts, public profile skills, public company descriptions (Network). Never: transcript, permit dates, contacts' names or addresses. When you ask for an email on the Network page, that person's LinkedIn link, name and company go to Hunter.",

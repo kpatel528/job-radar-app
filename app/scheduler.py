@@ -39,6 +39,15 @@ def _emails():
     cron.emails_due()
 
 
+def _advance():
+    """Every hour, like the website does, but only on the ChatGPT plan: with API keys the website already makes them."""
+    import time
+
+    from . import advance, chatgpt
+    if chatgpt.only() and chatgpt.signed_in():
+        advance.build(time.monotonic() + 1500)
+
+
 def _deliver():
     with session_scope() as s:
         notify.deliver_due(s)
@@ -106,6 +115,7 @@ def start():
         h, m = map(int, hm.split(":"))
         sched.add_job(_emails, "cron", hour=h, minute=m, id=f"emails-{hm}", misfire_grace_time=3600 * 5, coalesce=True)
     sched.add_job(_deliver, "interval", minutes=1, id="deliver")
+    sched.add_job(_advance, "cron", minute=25, id="advance", misfire_grace_time=1800, coalesce=True)
     sched.add_job(_reminders, "interval", minutes=10, id="reminders", next_run_time=datetime.now(TZ) + timedelta(seconds=30))
     sched.add_job(_liveness, "cron", hour=9, minute=15, id="liveness", misfire_grace_time=3600 * 6, coalesce=True)
     dg = settings["digest"]

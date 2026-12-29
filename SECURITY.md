@@ -8,6 +8,7 @@
 |---|---|---|
 | One account reading another's data | Every database query is limited to the signed-in account in one place, not route by route. Stored files and keys are separated the same way. | `app/tenancy.py` |
 | Stolen API keys | macOS Keychain, or encrypted in the database (Fernet, `JR_MASTER_KEY`). Never sent back to the browser. The LaTeX compiler runs without them. | `app/secrets.py`, `app/latex.py` |
+| Stolen ChatGPT sign-in | Kept only on the owner's Mac, in a file with owner-only access (0600), never in the database, logs, exports or browser. OAuth with PKCE, a one-time `state` and a checked ID token; sign-out also ends it at OpenAI. Only the owner's own requests use it. | `app/chatgpt.py` |
 | Script injection | `Content-Security-Policy` allows only this site's own script files: no inline scripts or handlers. | `app/security.py` |
 | Forged requests from other sites | State-changing calls need an `X-JR` header, and the session cookie is `SameSite=Lax`. | `app/main.py` |
 | Stolen or old sign-ins | Signed `HttpOnly`, `Secure`, `__Host-` cookie; 30 days. "Sign out everywhere" and a password change end the others. | `app/routes_extra.py` |

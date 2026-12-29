@@ -47,7 +47,14 @@ keep it safe. Without it, the encrypted data can't be read. Personal files (`PRO
 excluded from the deployment bundle by `.vercelignore`.
 
 **Use both at once:** start the Mac app with the same `DATABASE_URL` and `JR_MASTER_KEY` (from `.env.cloud`), and resumes compiled with
-pdfLaTeX on the Mac show up on the website.
+pdfLaTeX on the Mac show up on the website. `./run.sh` reads them from `.env.mac` (never committed), one `NAME='value'` per line.
+
+## ChatGPT plan instead of API keys: Settings → API keys
+On the Mac, press **Continue with ChatGPT**. Resumes, letters and job matching then use your ChatGPT Plus or Pro plan through OpenAI's
+[Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source), and **Never use my API keys for AI** is switched on: there is no
+fallback to a key. The sign-in is kept in `~/.config/job-radar/chatgpt.json`, readable only by you. OpenAI requires it to stay on your own computer, so the
+website can't use it. With the switch on, the website's AI is off and your Mac does that work, also resumes in advance (every hour while it is awake). To see
+those resumes on the website, let the Mac use the website's database (above). TheirStack and Hunter still need their own keys. Claude plans can't be used by other apps.
 
 ## API keys: Settings → API keys
 Paste each key into its box. It is stored (Keychain or encrypted database), never shown again, and only sent to its own provider. The

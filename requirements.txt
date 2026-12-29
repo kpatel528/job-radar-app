@@ -5,6 +5,7 @@ cryptography
 fastapi
 httpx
 psycopg[binary]>=3.2
+pyjwt[crypto]>=2.10
 pypdf==7.4.0
 python-multipart==0.0.34
 pyyaml

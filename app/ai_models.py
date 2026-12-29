@@ -12,11 +12,11 @@ import time
 
 import httpx
 
-from . import secrets
+from . import chatgpt, secrets
 
 KEY = {"anthropic": "anthropic_api_key", "openai": "openai_api_key", "gemini": "gemini_api_key", "openrouter": "openrouter_api_key"}
 KEY_LABEL = {"anthropic": "Anthropic key", "openai": "OpenAI key", "gemini": "Gemini key", "openrouter": "OpenRouter key"}
-PROVIDER_LABEL = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini", "openrouter": "Open models (OpenRouter)"}
+PROVIDER_LABEL = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google Gemini", "openrouter": "Open models (OpenRouter)", "chatgpt": "Your ChatGPT plan"}
 
 # id = "provider:model"
 MODELS: list[dict] = [
@@ -38,17 +38,23 @@ MODELS: list[dict] = [
     {"id": "openrouter:qwen/qwen4-35b-a3b", "label": "Qwen4 35B (open)", "price": (0.06, 0.36), "note": "Open weights, very cheap"},
     {"id": "openrouter:openai/gpt-oss-120b", "label": "gpt-oss-120b (open)", "price": (0.09, 0.36), "note": "Open weights, very cheap"},
 ]
+# The same OpenAI models on the owner's own ChatGPT plan (app/chatgpt.py): no key, and nothing to pay per answer.
+MODELS += [{**m, "id": "chatgpt:" + m["id"].split(":")[1], "price": (0.0, 0.0), "note": "Uses your ChatGPT plan"} for m in MODELS if m["id"].startswith("openai:")]
 BY_ID = {m["id"]: m for m in MODELS}
 DEFAULT = "openai:gpt-6.2-sol"  # close to Astra in the blind comparison with the stricter prompt, at 40% of the cost, 2026-12-24
 TYPICAL = (15000, 4000)  # tokens in/out of one tailoring run (measured on Opus, 2026-12-18)
 # Writing a resume with less thinking first: 24 seconds instead of 37, and a tie in a blind comparison on 4 postings (2026-12-28).
 # The prompt already makes the model fill in a worksheet before it writes. Only models that were compared are listed.
-QUICK = {"openai:gpt-6.2-sol"}
+QUICK = {"openai:gpt-6.2-sol", "chatgpt:gpt-6.2-sol"}
 FAST = {"openai:gpt-6.2-sol": 2}  # OpenAI's Fast mode: the same model, sooner, at this many times the price
 
 
 class ModelError(ValueError):
     pass
+
+
+class PlanPaused(ModelError):
+    """The ChatGPT plan can't answer for now (limit reached, signed out): the next job would fail the same way."""
 
 
 def split(model_id: str) -> tuple[str, str]:
@@ -70,28 +76,51 @@ def cost(model_id: str, tin: int, tout: int, fast: bool = False) -> float:
 def usable(settings: dict) -> str:
     """The model chosen in Resume Studio, or the best one there is a key for when the chosen one has none."""
     want = settings.get("tailor_model") or DEFAULT
-    if want in BY_ID and secrets.get(KEY[split(want)[0]]):
+    if chatgpt.only():
+        return plan_model(want)
+    if want in BY_ID and ready(split(want)[0]):
         return want
-    have = {p for p, k in KEY.items() if secrets.get(k)}
+    if want.startswith("chatgpt:"):  # this copy isn't signed in (the website): the same model with the key
+        twin = "openai:" + want.split(":", 1)[1]
+        if twin in BY_ID and ready("openai"):
+            return twin
+    have = {p for p in PROVIDER_LABEL if ready(p)}
     return next((m for m in ("anthropic:claude-sonnet-5-6", *BY_ID) if m.split(":")[0] in have), want)
 
 
+def ready(provider: str) -> bool:
+    """Can this account use this provider here and now?"""
+    return chatgpt.signed_in() if provider == "chatgpt" else bool(secrets.get(KEY[provider]))
+
+
+def plan_model(want: str = DEFAULT) -> str:
+    """The wanted model on the ChatGPT plan, or the closest one the plan has."""
+    mine = [m for m in BY_ID if m.startswith("chatgpt:")]
+    has = chatgpt.models()
+    order = ["chatgpt:" + want.split(":", 1)[-1], "chatgpt:" + DEFAULT.split(":", 1)[1], *mine]
+    return next((m for m in order if m in mine and (not has or split(m)[1] in has)), order[1])
+
+
 def catalog() -> list[dict]:
-    have = {p: bool(secrets.get(k)) for p, k in KEY.items()}
+    have = {p: ready(p) for p in PROVIDER_LABEL}
+    plan = chatgpt.models() if have["chatgpt"] else []
+    shown = MODELS if chatgpt.allowed() or chatgpt.only() else [m for m in MODELS if not m["id"].startswith("chatgpt:")]
     return [{**{k: v for k, v in m.items() if k != "price"}, "provider": m["id"].split(":")[0],
-             "provider_label": PROVIDER_LABEL[m["id"].split(":")[0]], "available": have[m["id"].split(":")[0]],
-             "typical_cost": round(cost(m["id"], *TYPICAL), 4)} for m in MODELS]
+             "provider_label": PROVIDER_LABEL[m["id"].split(":")[0]], "available": have[m["id"].split(":")[0]] and (not plan or not m["id"].startswith("chatgpt:") or split(m["id"])[1] in plan),
+             "typical_cost": round(cost(m["id"], *TYPICAL), 4)} for m in shown]
 
 
 def call(model_id: str, system: str, library: str, user: str, schema: dict, max_tokens: int = 16000, *, quick: bool = False, fast: bool = False) -> tuple[dict, int, int, float]:
     """Returns (parsed JSON, tokens in, tokens out incl. reasoning, seconds). `quick`: think less first. `fast`: pay for Fast mode.
     Both are ignored for models they weren't checked with."""
     provider, model = split(model_id)
-    key = secrets.get(KEY[provider])
-    if not key:
+    key = "" if provider == "chatgpt" else secrets.get(KEY[provider])
+    if key is None and chatgpt.only():
+        raise ModelError("Your API keys are switched off for AI. Pick a ChatGPT model, or change it under Settings → API keys.")
+    if not key and provider != "chatgpt":
         raise ModelError(f"Add your {KEY_LABEL[provider]} in Settings → API keys to use {BY_ID[model_id]['label']}.")
     t0 = time.time()
-    fn = {"anthropic": _anthropic, "openai": _openai, "gemini": _gemini, "openrouter": _openrouter}[provider]
+    fn = {"anthropic": _anthropic, "openai": _openai, "gemini": _gemini, "openrouter": _openrouter, "chatgpt": _chatgpt}[provider]
     kw = {**({"reasoning": {"effort": "low"}} if quick and model_id in QUICK else {}), **({"service_tier": "fast"} if fast and model_id in FAST else {})}
     text, tin, tout = fn(key, model, system, library, user, schema, max_tokens, **({"extra": kw} if kw else {}))
     try:
@@ -182,6 +211,13 @@ def _openai(key, model, system, library, user, schema, max_tokens, extra=None):
         raise ModelError("The AI declined this request. Try a different job description.")
     u = d.get("usage", {})
     return "".join(c.get("text", "") for c in parts), u.get("input_tokens", 0), u.get("output_tokens", 0)
+
+
+def _chatgpt(_key, model, system, library, user, schema, _max_tokens, extra=None):
+    try:
+        return chatgpt.respond(model, system + "\n\nCANDIDATE FACT LIBRARY:\n" + library, user, schema, "resume_plan", ((extra or {}).get("reasoning") or {}).get("effort"))
+    except chatgpt.PlanError as e:
+        raise (PlanPaused if e.pause else ModelError)(str(e)) from e
 
 
 def _gemini(key, model, system, library, user, schema, max_tokens):

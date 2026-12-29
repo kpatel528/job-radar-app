@@ -6,7 +6,7 @@ import json
 
 import httpx
 
-from . import budget, secrets
+from . import ai_models, budget, chatgpt, secrets
 from .models import LLMCall
 
 KEY_NAME = {"anthropic": "anthropic_api_key", "openai": "openai_api_key", "gemini": "gemini_api_key"}
@@ -24,6 +24,8 @@ def generate(s, settings, system: str, user: str, schema: dict, task: str, provi
              max_tokens: int = 3000, confirmed: bool = False) -> dict:
     provider = provider or settings["writing"]["provider"]
     model = model or settings["writing"]["model"]
+    if chatgpt.only():
+        return _on_plan(s, settings, system, user, schema, task)
     key = secrets.get(KEY_NAME[provider])
     if not key:
         raise WriterUnavailable(f"{KEY_NAME[provider]} not set")
@@ -42,6 +44,19 @@ def generate(s, settings, system: str, user: str, schema: dict, task: str, provi
     cost = budget.estimate(model, tin, tout)
     s.add(LLMCall(provider=provider, model=model, task=task, tokens_in=tin, tokens_out=tout, est_cost=est, cost=cost))
     budget.record(s, "ai", cost, f"{task}:{model}", provider)
+    return data
+
+
+def _on_plan(s, settings, system, user, schema, task) -> dict:
+    """The same work on the owner's ChatGPT plan. Nothing to pay, so no budget."""
+    model = ai_models.split(ai_models.usable(settings))[1]
+    try:
+        text, tin, tout = chatgpt.respond(model, system, user, schema)
+        data = json.loads(text)
+    except ValueError as e:  # PlanError, or an answer that isn't JSON
+        s.add(LLMCall(provider="chatgpt", model=model, task=task, est_cost=0, status=f"error: {str(e)[:120]}"))
+        raise WriterUnavailable(str(e) if isinstance(e, chatgpt.PlanError) else "ChatGPT returned an answer that couldn't be read. Try again.") from e
+    s.add(LLMCall(provider="chatgpt", model=model, task=task, tokens_in=tin, tokens_out=tout, est_cost=0, cost=0))
     return data
 
 
