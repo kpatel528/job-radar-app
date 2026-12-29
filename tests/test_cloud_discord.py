@@ -1,16 +1,17 @@
 """Cloud mode, login/CSRF, API-key input boxes, Discord bot buttons, cron tick."""
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app import bank as B
-from app import cron, db, discord_bot, documents, notify, secrets
-from app.models import Application, Company, Job, Reminder, SecretValue
+from app import cron, db, discord_bot, documents, notify, secrets, tenancy
+from app.models import Application, Company, Job, Reminder, Run, SecretValue, User
 from app.settings_store import get_settings, update_settings
 
 from .conftest import ORIG_SECRETS_GET
@@ -204,3 +205,56 @@ def test_cron_endpoint_needs_secret(client, monkeypatch):
     monkeypatch.setattr("app.pipeline.run_pipeline", lambda kind: {"status": "ok"})
     assert client.get("/api/cron/tick/05").status_code == 401
     assert client.get("/api/cron/tick/05", headers={"Authorization": "Bearer s3cret"}).status_code == 200
+
+
+# ---------------- a search that was cut off, and accounts that share the 5 minutes ----------------
+def _run(started, status="success", secs=120, uid=1, **stats):
+    with tenancy.acting_as(uid), db.session_scope() as s:
+        s.add(Run(kind="scheduled", started_at=started, finished_at=None if status == "running" else started + timedelta(seconds=secs), status=status, stats=stats))
+
+
+def test_a_search_that_was_cut_off_is_done_again():
+    at = datetime(2026, 7, 6, 15, 5, tzinfo=timezone.utc)  # 11:05 in Toronto
+    _run(at, "running")
+    with db.session_scope() as s:
+        assert cron.due_run_slot(s, get_settings(s), at + timedelta(minutes=4)) is None  # still going
+        assert cron.due_run_slot(s, get_settings(s), at + timedelta(hours=1)) == "11:00"
+    _run(at + timedelta(hours=1))
+    with db.session_scope() as s:
+        assert cron.due_run_slot(s, get_settings(s), at + timedelta(hours=2)) is None
+        first = s.execute(select(Run).order_by(Run.id)).scalars().first()
+        assert first.status == "failed" and first.finished_at and first.stats["cut_off"]
+
+
+def test_a_second_account_waits_for_the_next_hour_when_the_first_used_up_the_time(monkeypatch):
+    at, clock, ran = datetime(2026, 7, 6, 15, 5, tzinfo=timezone.utc), [0.0], []
+    with db.session_scope() as s:
+        s.add(User(id=2, email="sam@example.com", pw_hash="x"))
+    for uid in (1, 2):
+        _run(at - timedelta(days=1), secs=200, uid=uid)
+
+    def search(kind):
+        ran.append(tenancy.current())
+        _run(now[0], uid=tenancy.current())
+        clock[0] += 196
+        return {"status": "success"}
+    now = [at]
+    monkeypatch.setattr(cron.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr("app.pipeline.run_pipeline", search)
+    for f in ("sheets_due", "emails_due"):
+        monkeypatch.setattr(cron, f, lambda n: None)
+    monkeypatch.setattr("app.network.morning", lambda n: None)
+    monkeypatch.setattr("app.events.daily", lambda n: None)
+    monkeypatch.setattr("app.outbox.replies_due", lambda n: None)
+    monkeypatch.setattr("app.liveness.run_checks", lambda s, st: {})
+    monkeypatch.setattr("app.advance.build", lambda *a: None)
+    out = cron.tick(now[0])
+    assert ran == [1] and out["2"]["search"] == "waiting"
+    now[0] += timedelta(hours=1)
+    clock[0] = 5000
+    cron.tick(now[0])
+    assert ran == [1, 2]
+    clock[0] = 9000
+    now[0] += timedelta(hours=1)
+    cron.tick(now[0])
+    assert ran == [1, 2]

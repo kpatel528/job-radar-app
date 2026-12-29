@@ -224,7 +224,7 @@ def status():
         return {
             "last_run": None if not last else {"id": last.id, "kind": last.kind, "status": last.status, "started_at": _iso(last.started_at),
                                                "finished_at": _iso(last.finished_at), "stats": last.stats},
-            "missed_slots": [] if runtime.CLOUD else scheduler.missed_slots(), "budget": budget.status(s, settings), "secrets": secrets.status(),
+            "missed_slots": [] if runtime.CLOUD or runtime.mac_writer() else scheduler.missed_slots(), "budget": budget.status(s, settings), "secrets": secrets.status(),
             "pipeline_counts": {st: counts.get(st, 0) for st in STAGES}, "latest_top_run": latest_top,
             "sources": [{"key": x.key, "enabled": x.enabled, "last_success_at": _iso(x.last_success_at),
                          "baseline_taken_at": _iso(x.baseline_taken_at)} for x in srcs],

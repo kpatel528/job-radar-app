@@ -473,7 +473,7 @@ async function pageToday() {
   $("#main").innerHTML = `
     ${state.me.share?.owes ? `<div class="banner"><span class="grow">You have a bill to pay for using this site's API keys.</span><button class="sm" data-do="go" data-a="#settings" data-b="bill">See it</button></div>` : ""}${pageHead(greet, lr ? `Last search ${ago(lr.started_at)} · ${lr.stats?.new ?? 0} new jobs · ${lr.stats?.top_picks ?? 0} top picks` : "No searches yet — run your first one.",
       `<button data-do="go" data-a="#jobs">Browse all jobs</button>`)}
-    ${st.missed_slots.length ? `<div class="banner">${icon("bell")}<span class="grow">The ${st.missed_slots.join(", ")} search didn't run (the Mac was asleep or the app was closed).</span><button class="primary" data-do="runNow">Run it now</button></div>` : ""}
+    ${st.missed_slots.length ? `<div class="banner">${icon("bell")}<span class="grow">The ${st.missed_slots.join(", ")} search didn't run in this copy of Job Radar, which only searches while it is open on your Mac. Your website searches by itself.</span><button class="primary" data-do="runNow">Run it now</button></div>` : ""}
     ${setupSteps(st, st.secrets, bank, prefs)}
     <div class="grid">
       <a class="card stat" href="#jobs"><div class="label">Top picks</div><div class="n">${top.jobs.length}</div><div class="sub">from the latest search</div></a>
@@ -1344,7 +1344,7 @@ async function pageRuns() {
     const rows = [...r.sources].sort((x, y) => (y.status === "failed") - (x.status === "failed") || y.new - x.new || y.seen - x.seen);
     return `<details class="card run" ${open ? "open" : ""}><summary><span class="dot ${r.status === "running" ? "" : bad.length ? "warn" : r.status === "failed" ? "bad" : "ok"}"></span>
       <b>${esc(RUN_KINDS[r.kind] || r.kind)}</b><span class="muted">${fmtDate(r.started_at)}${mins ? `, took ${mins < 90 ? `${mins}s` : `${Math.round(mins / 60)} min`}` : ""}</span>
-      <span class="grow"></span><span>${r.status === "running" ? "Running" : `<b>${r.stats?.new ?? 0}</b> new, ${r.stats?.top_picks ?? 0} top picks`}</span>${bad.length ? `<span class="badge b-no">${bad.length} of ${r.sources.length} sources failed</span>` : ""}</summary>
+      <span class="grow"></span><span>${r.status === "running" ? "Running" : r.stats?.cut_off ? "Stopped before it finished, then done again" : `<b>${r.stats?.new ?? 0}</b> new, ${r.stats?.top_picks ?? 0} top picks`}</span>${bad.length ? `<span class="badge b-no">${bad.length} of ${r.sources.length} sources failed</span>` : ""}</summary>
       ${r.stats?.ai_note ? `<p class="small muted">${esc(r.stats.ai_note)}</p>` : ""}
       <table><thead><tr><th>Source</th><th class="right">New</th><th class="right">Fitting your search</th><th class="right">Older than 24 h</th><th>Note</th></tr></thead><tbody>
       ${rows.map((x) => `<tr><td>${esc(sourceName(x.source))}</td><td class="right">${x.new || "–"}</td><td class="right">${x.seen || "–"}</td><td class="right">${notes[x.source]?.skipped_old || "–"}</td>

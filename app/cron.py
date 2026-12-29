@@ -13,6 +13,7 @@ from .models import Run, Setting
 from .settings_store import get_settings
 
 MARKS = "cron_marks"
+CUT = timedelta(minutes=10)  # a search still "running" after this was stopped: a request on the site may take 5 minutes
 
 
 def _marks(s) -> tuple[Setting, dict]:
@@ -27,17 +28,32 @@ def _u(d):
     return d if d is None or d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
+def _searches(s) -> list[Run]:
+    return list(s.execute(select(Run).where(Run.kind.not_in(["sheets", "quick-add"])).order_by(Run.id)).scalars())
+
+
 def due_run_slot(s, settings, now: datetime) -> str | None:
-    """A main-run slot that passed in the last 3 hours with no run started since it."""
+    """A main-run slot that passed in the last 5 hours with no run started since it. A run that was cut off doesn't count, so it
+    is done again."""
     local = now.astimezone(TZ)
-    starts = [_u(r.started_at) for r in s.execute(select(Run).where(Run.kind.not_in(["sheets", "quick-add"]))).scalars()]
+    runs = _searches(s)
+    for r in runs:
+        if r.status == "running" and now - _u(r.started_at) > CUT:
+            r.status, r.finished_at, r.stats = "failed", now, {**(r.stats or {}), "cut_off": True}
+    starts = [_u(r.started_at) for r in runs if not (r.stats or {}).get("cut_off")]
     for hm in settings["schedule"]["main_runs"]:
         h, m = map(int, hm.split(":"))
         slot = local.replace(hour=h, minute=m, second=0, microsecond=0)
-        if slot <= local < slot + timedelta(hours=3):
+        if slot <= local < slot + timedelta(hours=5):
             if not any(st >= slot.astimezone(timezone.utc) - timedelta(minutes=5) for st in starts):
                 return hm
     return None
+
+
+def search_seconds(s) -> float:
+    """How long to allow for this account's next search: its slowest of the last few, and a bit more."""
+    took = [(_u(r.finished_at) - _u(r.started_at)).total_seconds() for r in _searches(s) if r.status in ("success", "partial") and r.finished_at]
+    return min(max([120, *took[-6:]]) * 1.2, 270)  # the first account has 280, so it is never put off
 
 
 def sheets_due(now: datetime | None = None, force: bool = False) -> dict | None:
@@ -131,9 +147,12 @@ def tick(now: datetime | None = None, run_searches: bool = True) -> dict:
         security.prune(s)
     out: dict = {}
     for uid in uids:
+        if uid != tenancy.OWNER and stop_at - time.monotonic() < 45:  # it would be cut off halfway: the next hour does it
+            out[str(uid)] = {"waiting": True}
+            continue
         with tenancy.acting_as(uid):
             try:
-                out[str(uid)] = _tick_one(now, run_searches)
+                out[str(uid)] = _tick_one(now, run_searches, stop_at)
             except Exception as e:  # noqa: BLE001
                 out[str(uid)] = {"error": str(e)[:200]}
     from . import shared
@@ -152,7 +171,7 @@ def tick(now: datetime | None = None, run_searches: bool = True) -> dict:
     return out if len(uids) > 1 else out[str(tenancy.OWNER)]
 
 
-def _tick_one(now: datetime | None = None, run_searches: bool = True) -> dict:
+def _tick_one(now: datetime | None = None, run_searches: bool = True, stop_at: float | None = None) -> dict:
     from . import assist, liveness, reminders
     from .pipeline import run_pipeline
 
@@ -162,6 +181,8 @@ def _tick_one(now: datetime | None = None, run_searches: bool = True) -> dict:
     with db.session_scope() as s:
         settings = get_settings(s)
         slot = due_run_slot(s, settings, now) if run_searches else None
+        if slot and stop_at and stop_at - time.monotonic() < search_seconds(s):
+            slot, out["search"] = None, "waiting"  # another account's search took the time: the next hour does it
     if slot:
         out["search"] = run_pipeline("scheduled").get("status")
         out["slot"] = slot

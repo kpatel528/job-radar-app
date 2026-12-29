@@ -10,4 +10,5 @@ if [[ "$1" == "--live" ]]; then
   done
   export JR_MAC_WRITER=1
 fi
-exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8765
+# No access log: it would hold the one-time code from the ChatGPT sign-in
+exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8765 --no-access-log
