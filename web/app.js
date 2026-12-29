@@ -281,6 +281,8 @@ function scoreRing(v, sm = false) {
   return `<div class="score ${cls} ${sm ? "sm" : ""}" style="--v:${r}" title="Relevance ${r}/100"><span>${r}</span></div>`;
 }
 // Only what stands out gets a badge: every row saying "Eligible" tells you nothing.
+// An empty link would open Job Radar itself again, so a job that came without one gets a web search for it instead.
+const postingUrl = (j) => j.apply_url || `https://www.google.com/search?q=${encodeURIComponent(`${j.company} ${j.title} job`)}`;
 function badges(j, full = false) {
   let b = full || j.eligibility !== "ok" ? `<span class="badge b-${esc(j.eligibility)}">${ELIG[j.eligibility] || "Not checked"}</span>` : "";
   if (j.stage) b += `<span class="badge b-ok">${esc(j.stage)}</span>`;
@@ -326,7 +328,7 @@ function jobRow(j, i) {
         <div class="acts">
           ${j.dismissed ? `<button class="sm" data-act="restore">Put back</button>` : `${j.stage ? "" : `<button class="sm primary" data-act="save" title="Save (S)" aria-label="Save ${esc(j.title)}">Save</button>`}
           <button class="sm" data-act="dismiss" title="Dismiss (D)" aria-label="Dismiss ${esc(j.title)}">Dismiss</button>`}
-          <a class="btn sm" href="${esc(j.apply_url)}" target="_blank" rel="noopener" title="Open posting (O)" aria-label="Open the posting for ${esc(j.title)}" data-act="open">${icon("ext", 14)}</a>
+          <a class="btn sm" href="${esc(postingUrl(j))}" target="_blank" rel="noopener" title="${j.apply_url ? "Open posting" : "No link was given: search the web for it"} (O)" aria-label="${j.apply_url ? "Open the posting for" : "Search the web for"} ${esc(j.title)}" data-act="open">${icon("ext", 14)}</a>
         </div>
       </div>
     </div>`;
@@ -1731,7 +1733,7 @@ async function openJob(id) {
       <div style="margin-top:8px">${badges(j, true)}</div>
       <div class="actionbar">
         ${j.stage ? (j.application_id ? `<button data-do="openApp" data-a="${j.application_id}">Open in pipeline</button>` : "") : `<button class="primary" data-do="act" data-a="${j.id}" data-b="save">Save to pipeline</button>`}
-        <a class="btn" href="${esc(j.apply_url)}" target="_blank" rel="noopener">Open posting ${icon("ext", 14)}</a>
+        <a class="btn" href="${esc(postingUrl(j))}" target="_blank" rel="noopener"${j.apply_url ? "" : ' title="No link was given for this job"'}>${j.apply_url ? "Open posting" : "Search the web for it"} ${icon("ext", 14)}</a>
         ${j.resume_pdf ? `<a class="btn" href="/api/documents/${N(j.resume_pdf)}/file" target="_blank" rel="noopener">Open its resume</a>` : ""}<button data-do="tailorFor" data-a="${j.id}">${j.resume_pdf ? "Make another" : "Tailor resume"}</button><button data-do="coverFor" data-a="${j.id}">Cover letter</button>
         <button data-do="prep" data-a="${j.id}">Prep</button>
         <button data-do="act" data-a="${j.id}" data-b="already-applied">Already applied</button>

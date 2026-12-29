@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from . import budget, cron, db, direct, documents, notify, papers, tenancy
-from .models import Application, Document, Job, Setting
+from .models import Application, ApplicationEvent, Document, Job, Setting
 from .settings_store import get_settings
 
 router = APIRouter()
@@ -282,7 +282,10 @@ class OutcomeIn(BaseModel):
 @router.post(PREFIX + "outcome")
 def outcome(body: OutcomeIn):
     """Note how a job went. "closed" only marks it for the report: the posting itself stays until you decide.
-    "applied" is sent after you submitted the form yourself; it records the application with the exact resume used."""
+    "applied" is sent after you submitted the form yourself; it records the application with the exact resume used.
+    "not_sent" takes that back, when a job was marked as applied by mistake, and puts it on the list again."""
+    if body.outcome == "not_sent":
+        return _not_sent(body.job_id)
     if body.outcome not in OUTCOMES:
         raise HTTPException(400, "Unknown outcome")
     now = datetime.now(timezone.utc)
@@ -299,6 +302,21 @@ def outcome(body: OutcomeIn):
         else:
             from .main import already_applied
             already_applied(body.job_id)
+    return {"ok": True}
+
+
+def _not_sent(job_id: int):
+    with db.session_scope() as s:
+        j = _job(s, job_id)
+        a = s.execute(select(Application).where(Application.job_id == job_id)).scalar_one_or_none()
+        if a is not None:
+            if a.stage not in ("Saved", "Preparing", "Ready to apply", "Applied"):
+                raise HTTPException(409, f"Job Radar has this application under {a.stage}. Change it on the Pipeline page first.")
+            a.stage, a.applied_at, a.updated_at = "Saved", None, datetime.now(timezone.utc)
+            for d in s.execute(select(Document).where(Document.application_id == a.id, Document.status == "submitted")).scalars():
+                d.status = "draft"  # it was never sent, so it isn't a record of anything
+            s.add(ApplicationEvent(application_id=a.id, kind="stage", detail={"stage": "Saved", "by": "extension"}))
+        j.auto_state = j.auto_note = j.auto_at = None
     return {"ok": True}
 
 

@@ -167,6 +167,23 @@ def upsert(s, raw: RawJob, run: Run, is_baseline: bool, window_start: datetime |
     return job, created
 
 
+def add_links(s, key: str, raws: list[RawJob]) -> None:
+    """Rows copied while their link wasn't known get it now, on the job that is already here."""
+    rows = {x.source_job_id: x for x in s.execute(select(JobSource).where(JobSource.source_key == key, JobSource.source_url.is_(None))).scalars()}
+    for raw in raws if rows else []:
+        row = rows.get(raw.source_job_id) or rows.get(raw.row_id)
+        if not raw.url or row is None or row.source_url:
+            continue
+        taken = raw.source_job_id != row.source_job_id and s.execute(
+            select(JobSource.id).where(JobSource.source_key == key, JobSource.source_job_id == raw.source_job_id)).first()
+        if taken:
+            continue
+        row.source_job_id, row.source_url = raw.source_job_id, raw.url
+        if not row.job.apply_url:
+            row.job.apply_url, row.job.norm_url, row.job.requisition_id = raw.url, norm_url(raw.url), requisition_id(raw.url)
+    s.flush()
+
+
 def job_dict(j: Job) -> dict:
     return {"title": j.title, "company": j.company.name if j.company else "", "locations": j.locations or [],
             "description": j.description, "employment_type": j.employment_type, "sponsorship": j.sponsorship,
@@ -270,6 +287,7 @@ def _run(kind, adapters, now, use_ai) -> dict:
             max_age = int(settings["freshness"].get("max_age_hours") or 24)
             wants = prefs.wants(settings)
             if sheet:
+                add_links(s, ad.key, raws)
                 have = set(s.execute(select(JobSource.source_job_id).where(JobSource.source_key == ad.key)).scalars())
                 raws = [r for r in raws if r.source_job_id not in have]
             too_old = 0 if sheet else sum(1 for r in raws if not fresh_enough(r.posted_at, now, max_age))

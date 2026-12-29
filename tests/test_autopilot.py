@@ -1,6 +1,10 @@
 """The browser extension's API, the job-sheet sync, direct links and short resume names. No network."""
+import io
+import zipfile
 from datetime import datetime, timedelta, timezone
+from xml.sax.saxutils import escape
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -128,6 +132,26 @@ def test_resume_is_built_once_and_recorded_with_the_application(ext, monkeypatch
         assert s.get(Document, a["pdf_doc_id"]).status == "submitted"
 
 
+def test_a_job_marked_applied_by_mistake_can_be_put_back(ext):
+    jid = _job()
+    tex, pdf = _resume(jid)
+    with db.session_scope() as s:
+        s.get(Job, jid).auto_resume_id = tex
+    on_list = lambda: [j["id"] for j in ext.get("/api/ext/queue").json()["jobs"]]  # noqa: E731
+    say = lambda o: ext.post("/api/ext/outcome", json={"job_id": jid, "outcome": o})  # noqa: E731
+    assert say("applied").status_code == 200 and on_list() == []
+    assert say("not_sent").status_code == 200 and on_list() == [jid]
+    with db.session_scope() as s:
+        a = s.execute(select(Application)).scalar_one()
+        assert (a.stage, a.applied_at) == ("Saved", None) and s.get(Document, pdf).status == "draft"
+    assert say("applied").status_code == 200 and on_list() == []  # and it can be sent for real later
+    with db.session_scope() as s:
+        a = s.execute(select(Application)).scalar_one()
+        assert a.applied_at and s.get(Document, pdf).status == "submitted"
+        a.stage = "Interviewing"
+    assert say("not_sent").status_code == 409 and on_list() == []  # an answer from the employer is never thrown away
+
+
 def test_every_studio_resume_is_listed_newest_version_only(ext):
     def make(company, title, pages=1):
         with db.session_scope() as s:
@@ -237,6 +261,65 @@ def test_each_sheet_row_is_its_own_job(monkeypatch):
     monkeypatch.setattr(sh, "fetch", lambda since, st: sh.parse(_csv("gta", *rows)))
     assert pipeline.run_pipeline("sheets", [sh], NOON, use_ai=False)["new"] == 6
     assert pipeline.run_pipeline("sheets", [sh], NOON + timedelta(hours=6), use_ai=False)["new"] == 0
+
+
+def _xlsx(rows, links=(), tab="Jobs"):
+    """A small workbook as Google exports it. rows: cells per row, a tuple being ("formula", shown); links: {"D2": url}."""
+    m, r = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    p = "http://schemas.openxmlformats.org/package/2006/relationships"
+    words, body = [], ""
+    for n, row in enumerate(rows, 1):
+        body += f'<row r="{n}">'
+        for c, v in zip("ABCDEFGHIJKLMN", row, strict=False):
+            if isinstance(v, tuple):
+                body += f'<c r="{c}{n}" t="str"><f>{escape(v[0])}</f><v>{escape(v[1])}</v></c>'
+            else:
+                words.append(v)
+                body += f'<c r="{c}{n}" t="s"><v>{len(words) - 1}</v></c>'
+        body += "</row>"
+    links = dict(links)
+    files = {"xl/workbook.xml": f'<workbook xmlns="{m}" xmlns:r="{r}"><sheets><sheet name="Other" sheetId="2" r:id="rId9"/><sheet name="{tab}" sheetId="1" r:id="rId5"/></sheets></workbook>',
+             "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{p}"><Relationship Id="rId5" Target="worksheets/sheet1.xml"/></Relationships>',
+             "xl/sharedStrings.xml": f'<sst xmlns="{m}">' + "".join(f"<si><t>{escape(w)}</t></si>" for w in words) + "</sst>",
+             "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{m}" xmlns:r="{r}"><sheetData>{body}</sheetData><hyperlinks>'
+             + "".join(f'<hyperlink ref="{k}" r:id="h{i}"/>' for i, k in enumerate(links)) + "</hyperlinks></worksheet>",
+             "xl/worksheets/_rels/sheet1.xml.rels": f'<Relationships xmlns="{p}">' + "".join(f'<Relationship Id="h{i}" Target="{escape(u)}"/>' for i, u in enumerate(links.values())) + "</Relationships>"}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for k, v in files.items():
+            z.writestr(k, v)
+    return out.getvalue()
+
+
+def test_links_hidden_behind_a_word_in_a_sheet_are_read_and_filled_in(monkeypatch):
+    base = {**GTA, "Company": "Zorp & Co", "Location / mode": "Toronto, ON", "Apply link": "Apply", "Apply URL": ""}
+    rows = [{**base, "Role": "Data Intern (R-100200)"}, {**base, "Role": "Web Intern"}, {**base, "Role": "Lab Intern", "Apply link": "Link needed"},
+            {**base, "Role": "Shop Intern", "Apply URL": "https://zorp.test/shop"}]
+    head, sheet = LAYOUTS["gta"]["header"], {"ok": False}
+    cells = [head] + [[r.get(h, "") for h in head] for r in rows]
+    cells[1][3] = ('HYPERLINK("https://zorp.test/data?a=1&b=2","Apply")', "Apply")
+
+    def get(url, params=None, **k):
+        req = httpx.Request("GET", url)
+        if "export" not in url:
+            return httpx.Response(200, text=_csv("gta", *rows), request=req)
+        return httpx.Response(200, content=_xlsx(cells, {"D3": "https://zorp.test/web", "D4": "mailto:x@zorp.test"}), request=req) if sheet["ok"] else httpx.Response(500, request=req)
+    monkeypatch.setattr("app.sources.public_sheet.httpx.get", get)
+    links = lambda: {j.title: j.apply_url for j in s.execute(select(Job)).scalars()}  # noqa: E731
+    # Copied by the version that didn't read hidden links.
+    old = PublicSheet("abc", "gta")
+    monkeypatch.setattr(old, "fetch", lambda since, st: old.parse(_csv("gta", *rows[:1])))
+    pipeline.run_pipeline("sheets", [old], NOON, use_ai=False)
+    sh = PublicSheet("abc", "gta")
+    pipeline.run_pipeline("sheets", [sh], NOON, use_ai=False)  # the links can't be read right now: those rows wait
+    with db.session_scope() as s:
+        assert links() == {"Data Intern": None, "Shop Intern": "https://zorp.test/shop"}
+    sheet["ok"] = True
+    for hours in (6, 12):  # a second sync adds nothing twice
+        pipeline.run_pipeline("sheets", [sh], NOON + timedelta(hours=hours), use_ai=False)
+        with db.session_scope() as s:
+            assert links() == {"Data Intern": "https://zorp.test/data?a=1&b=2", "Web Intern": "https://zorp.test/web", "Lab Intern": None, "Shop Intern": "https://zorp.test/shop"}
+            assert len(s.execute(select(Job)).scalars().all()) == 4
 
 
 def test_us_and_quebec_only_jobs_are_blocked():

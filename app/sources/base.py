@@ -24,6 +24,7 @@ class RawJob:
     verified_source: bool = False
     international: bool = False
     source_url: str | None = None  # where the source found it, when that differs from the apply link
+    row_id: str | None = None  # a sheet row's id from before its link was known
 
 
 class SourceError(Exception):
