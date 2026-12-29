@@ -33,5 +33,6 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setattr(O, "BANK_DIR", tmp_path / "cb")
     monkeypatch.setattr(O, "EXPORT_DIR", tmp_path / "exports")
     monkeypatch.setattr(O, "DATA_DIR", tmp_path)
+    monkeypatch.setattr("app.chatgpt.FILE", tmp_path / "chatgpt" / "chatgpt.json")  # never your real sign-in
     monkeypatch.setattr("app.config.PROFILE_PATH", tmp_path / "PROFILE.yaml")  # never read your real profile
     yield

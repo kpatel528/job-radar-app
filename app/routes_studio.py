@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from . import ai_models, budget, coach, db, documents, quick_tailor, tasks, tenancy
+from . import ai_models, budget, chatgpt, coach, db, documents, quick_tailor, tasks, tenancy
 from . import bank as B
 from .models import Application, ApplicationEvent, Document, Job, Run
 from .settings_store import get_settings
@@ -64,7 +64,8 @@ def tailor_models():
             models = [m for m in models if m["available"] or m["provider"] == "anthropic"]
         settings = get_settings(s)
         default = ai_models.usable(settings)
-        return {"fast": settings["tailor_fast"], "fast_price": ai_models.FAST, "models": models, "default": default if any(m["id"] == default for m in models) else "anthropic:claude-sonnet-5-6"}
+        plan = {"only": chatgpt.only(), "signed_in": chatgpt.signed_in(), "usage": chatgpt.USAGE}
+        return {"plan": plan, "fast": settings["tailor_fast"], "fast_price": ai_models.FAST, "models": models, "default": default if any(m["id"] == default for m in models) else "anthropic:claude-sonnet-5-6"}
 
 
 class ModelIn(BaseModel):

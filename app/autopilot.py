@@ -18,7 +18,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from . import budget, cron, db, direct, documents, notify, papers, tenancy
+from . import ai_models, budget, cron, db, direct, documents, notify, papers, tenancy
 from .models import Application, ApplicationEvent, Document, Job, Setting
 from .settings_store import get_settings
 
@@ -218,7 +218,7 @@ def resume(body: ResumeIn):
     try:
         out = tailor_new(TailorIn(jd=jd, company=company, title=title, url=url, job_id=body.job_id, task_id=body.task_id, fast=False if body.ahead else None))
     except HTTPException as e:
-        if isinstance(e.__cause__, (budget.BudgetExceeded, budget.NeedsConfirmation)):  # tells the extension to stop the whole run
+        if isinstance(e.__cause__, (budget.BudgetExceeded, budget.NeedsConfirmation, ai_models.PlanPaused)):  # tells the extension to stop the whole run
             raise HTTPException(402, str(e.__cause__)) from e
         raise
     if not out.get("pdf_doc_id") or (out.get("checks") or {}).get("pages") != 1:

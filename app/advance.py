@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 from sqlalchemy import func, or_, select, update
 
-from . import budget, cron, db, direct, network, notify, tenancy
+from . import budget, chatgpt, cron, db, direct, network, notify, tenancy
 from .config import TZ
 from .models import Job, utcnow
 from .normalize import norm_title
@@ -221,6 +221,9 @@ def build(stop_at: float, now: datetime | None = None) -> dict | None:
     with db.session_scope() as s:
         settings = get_settings(s)
         conf = settings["advance"]
+        plan = chatgpt.only()
+        if plan and not chatgpt.signed_in():  # the website: the Mac makes them, on the plan
+            return None
         if not conf["on"] or stop_at - time.monotonic() < NEEDS_SECONDS:
             return None
         ids = [j.id for j in waiting(s, now)]
@@ -229,10 +232,12 @@ def build(stop_at: float, now: datetime | None = None) -> dict | None:
         return None
     done: list[dict] = []
     while ids and stop_at - time.monotonic() >= NEEDS_SECONDS:
-        with db.session_scope() as s:
-            room = share(s, settings, now, day["cost"])
-        each = day["cost"] / day["built"] if day["built"] and day["cost"] else GUESS
-        n = min(WORKERS, conf["most"] - day["built"], int((room - day["cost"]) / each))
+        n = min(WORKERS, conf["most"] - day["built"])
+        if not plan:
+            with db.session_scope() as s:
+                room = share(s, settings, now, day["cost"])
+            each = day["cost"] / day["built"] if day["built"] and day["cost"] else GUESS
+            n = min(n, int((room - day["cost"]) / each))
         if n < 1:
             break
         now_ids, ids = ids[:n], ids[n:]
@@ -271,7 +276,7 @@ def show():
         settings, marks = get_settings(s), cron._marks(s)[1]
         day = _today(marks, now)
         ready = s.execute(select(func.count()).select_from(Job).where(Job.auto_resume_id.is_not(None), Job.posted_at >= now - timedelta(hours=48))).scalar()
-        return {**settings["advance"], "today": day, "share": round(share(s, settings, now, day["cost"]), 2), "waiting": len(waiting(s, now)), "ready": ready,
+        return {**settings["advance"], "today": day, "share": round(share(s, settings, now, day["cost"]), 2), "plan": chatgpt.only(), "waiting": len(waiting(s, now)), "ready": ready,
                 "last_tick": marks.get("last_tick"), "searches": settings["schedule"]["main_runs"],
                 "sheets": settings["sheet_sync"]["times"] if settings.get("public_sheet", True) else []}
 

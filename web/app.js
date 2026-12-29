@@ -448,7 +448,7 @@ function setupSteps(st, keys, bank, prefs) {
     { done: (bank?.approved_variants || 0) > 0, txt: "Add what you've done, so resumes have something to say", go: "#studio" },
     { done: !!st.last_run, txt: "Run your first search", run: true },
   ] : [
-    { done: keys.anthropic_api_key, txt: "Add your Anthropic API key (AI explanations, tailoring, prep)", go: "#settings", tab: "keys" },
+    { done: st.chatgpt?.only || st.chatgpt?.signed_in || keys.anthropic_api_key, txt: "Sign in with ChatGPT or add an Anthropic API key (AI explanations, tailoring, prep)", go: "#settings", tab: "keys" },
     { done: st.discord_ready, txt: "Connect the Discord bot (alerts with Save / Dismiss buttons)", go: "#settings", tab: "discord" },
     { done: (bank?.approved_variants || 0) > 0, txt: "Check Your facts in Resume Studio (the AI only uses ticked facts)", go: "#studio" },
   ];
@@ -1367,11 +1367,49 @@ async function pageSettings() {
   await (settingsTabs[state.settingsTab] || settingsTabs.keys)($("#stBody"));
 }
 
+// ---------------- ChatGPT plan instead of API keys (owner only) ----------------
+const PLAN_SAID = {
+  declined: "You didn't allow Job Radar to use your ChatGPT plan, so nothing changed.", expired: "That sign-in took too long. Try again.",
+  failed: "The ChatGPT sign-in didn't work. Try again.", other_account: "That's a different ChatGPT account than last time. Choose “Use a different account” to switch.",
+  no_plan: "You're signed in, but Job Radar wasn't allowed to use your plan. Sign in again and allow it. You need ChatGPT Plus or Pro.", not_here: "You can only sign in with ChatGPT in Job Radar on your Mac.",
+};
+async function planSaid() { // after coming back from OpenAI
+  const q = new URLSearchParams(location.search), said = q.get("chatgpt");
+  if (!said) return;
+  history.replaceState(null, "", "/" + location.hash);
+  if (said !== "ok") return toast(PLAN_SAID[said] || PLAN_SAID.failed, "err");
+  if (localStorage.getItem("jr.plan")) return toast("Signed in with ChatGPT", "ok");
+  localStorage.setItem("jr.plan", "1");
+  const m = modal(`<h2>You're using your ChatGPT plan</h2><p class="small">Job Radar's AI now uses your ChatGPT plan, and your API keys are switched off for AI. Manage usage in your <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener">ChatGPT settings ↗</a>.</p>
+    <div class="actionbar" style="justify-content:flex-end"><button class="primary" id="plOk">Got it</button></div>`);
+  $("#plOk", m).onclick = () => m.remove();
+}
+function planCard(p) {
+  const manage = `<a class="btn" href="${esc(p.usage)}" target="_blank" rel="noopener">Manage usage ↗</a>`;
+  const body = p.signed_in ? `<p class="small"><span class="dot ok"></span> Signed in${p.email ? ` as <b>${esc(p.email)}</b>` : ""}. ${p.only ? "Using ChatGPT plan." : "Pick a ChatGPT model in Resume Studio to use it."}</p>
+      <div class="actionbar">${manage}<button id="plOut">Sign out</button></div>`
+    : p.allowed ? `<p class="small">Resumes, letters and job matching can use what's included in your ChatGPT Plus or Pro plan. You need no API key, and Job Radar never sees your password. Usage counts towards your plan's limits.</p>
+      <div class="actionbar"><button class="primary" id="plIn">Continue with ChatGPT</button><button id="plOther">Use a different account</button></div>`
+    : `<p class="small">Sign in with ChatGPT in Job Radar <b>on your Mac</b>. OpenAI doesn't allow the sign-in to be kept on a hosted website, so it can't work here.</p>`;
+  return `<div class="card" id="planCard"><h2>Use your ChatGPT plan</h2>${body}
+    <label class="check" style="margin-top:12px"><input type="checkbox" id="plOnly" ${p.only ? "checked" : ""}> Never use my API keys for AI</label>
+    <p class="tiny muted">${p.only && !p.signed_in ? `<b>The AI is off here.</b> ${p.allowed ? "Sign in above to turn it on." : "Your Mac does the AI work. Resumes appear here if it uses the same database."}` : "When this is on, nothing is ever charged to your Anthropic, OpenAI, Gemini or OpenRouter key. If your plan's limit is reached, the AI waits."}
+      ${p.allowed ? "While Job Radar runs on this Mac, it also uses your plan by itself, to match new jobs after a search and to make resumes in advance (switch that off under Extension)." : ""} People you share your keys with still use them. Claude plans can't be used by other apps.</p></div>`;
+}
+function planWire(el, again) {
+  const on = (id, f) => { const b = $(id, el); if (b) b.onclick = async () => { b.disabled = true; try { await f(); } catch (e) { toast(e.message, "err"); b.disabled = false; } }; };
+  const go = async (other) => { location.href = (await api("/api/chatgpt/start", { method: "POST", body: JSON.stringify({ other }) })).url; };
+  on("#plIn", () => go(false)); on("#plOther", () => go(true));
+  on("#plOut", async () => { const r = await api("/api/chatgpt/signout", { method: "POST" }); toast(r.ended ? "Signed out" : "Signed out here. OpenAI didn't confirm it, so also disconnect Job Radar in your ChatGPT settings.", r.ended ? "ok" : "err"); studio.models = null; again(); });
+  $("#plOnly", el).onchange = async (e) => { try { await api("/api/chatgpt/only", { method: "PUT", body: JSON.stringify({ on: e.target.checked }) }); toast("Saved", "ok"); studio.models = null; } catch (x) { toast(x.message, "err"); } again(); refreshCounts(); };
+}
+
 settingsTabs.keys = async (el) => {
-  const res = await api("/api/secrets");
+  const res = await api("/api/secrets"), plan = state.me.owner ? await api("/api/chatgpt") : null;
   const groups = {};
   res.keys.forEach((k) => (groups[k.group] ||= []).push(k));
-  el.innerHTML = `<div class="banner info">${icon("key")}<span class="grow">Paste each key once and press Save. Keys are stored in the <b>${esc(res.where)}</b> and never shown again. They are only sent to the provider they belong to. You only need the ones you use: the Anthropic key turns on the AI features; everything else is optional.</span></div>
+  el.innerHTML = `<div class="banner info">${icon("key")}<span class="grow">Paste each key once and press Save. Keys are stored in the <b>${esc(res.where)}</b> and never shown again. They are only sent to the provider they belong to. You only need the ones you use. For the AI, ${plan ? "sign in with ChatGPT below or add a key" : "add an Anthropic key"}; everything else is optional.</span></div>
+    ${plan ? planCard(plan) : ""}
     ${Object.entries(groups).map(([g, list]) => `<div class="card"><h2>${esc(g)}</h2>${list.map((k) => `
       <div class="keyrow" data-key="${esc(k.name)}">
         <div><div class="name">${esc(k.label)}</div><div class="help">${esc(k.help)} ${k.link ? `<a href="${esc(k.link)}" target="_blank" rel="noopener">Get it ↗</a>` : ""}</div></div>
@@ -1380,6 +1418,7 @@ settingsTabs.keys = async (el) => {
           ${k.set ? `<button class="sm" data-a="test">Test</button><button class="sm ghost danger" data-a="del" title="Remove" aria-label="Remove">${icon("x", 14)}</button>` : ""}</div>
       </div>`).join("")}</div>`).join("")}
     <p class="tiny muted">“Test” only makes free checks (list models / who-am-I). It never spends budget.</p>`;
+  if (plan) planWire(el, () => settingsTabs.keys(el));
   $$(".keyrow", el).forEach((row) => {
     const name = row.dataset.key, inp = $("input", row);
     const save = async () => {
@@ -1611,7 +1650,7 @@ settingsTabs.extension = async (el, key = "") => {
       <label class="field" style="max-width:220px"><span>Most in one day</span><input id="adMost" type="number" min="1" max="60" value="${N(ad.most)}"></label>
       <div class="actionbar"><button class="primary" id="adSave">Save</button></div>
       <p class="small">${esc(made)}. ${ad.on ? `${N(ad.waiting)} waiting. ${N(t.no_text)} had no full description to read.` : "Switched off."}</p>
-      <p class="tiny muted">Today's limit is about $${ad.share.toFixed(2)}: an even share of what's left of this month's AI budget. Change the budget under Scoring & budget.</p></div>
+      <p class="tiny muted">${ad.plan ? (state.me.cloud ? "You use only your ChatGPT plan, so your Mac makes these while Job Radar is running there." : "These use your ChatGPT plan.") : `Today's limit is about $${ad.share.toFixed(2)}: an even share of what's left of this month's AI budget. Change the budget under Scoring & budget.`}</p></div>
     ${state.me.cloud ? `<div class="card"><h2>Works while your computer is off</h2><ul class="small">
       <li>Job search at ${esc(ad.searches.join(" and "))}</li>${ad.sheets.length ? `<li>Job sheets at ${esc(ad.sheets.join(" and "))}</li>` : ""}
       <li>Job emails, if Gmail is connected, and the Network page every morning</li><li>Reminders, and replies to your networking emails, every hour</li><li>Resumes in advance, every hour</li></ul>
@@ -1788,7 +1827,7 @@ async function refreshCounts() {
     set("#cnt-today", due, true);
     set("#cnt-pipe", ["Saved", "Preparing", "Ready to apply", "Applied", "Assessment", "Interviewing", "Offer"].reduce((n, k) => n + (st.pipeline_counts[k] || 0), 0));
     set("#cnt-emails", st.emails_todo, true);
-    set("#cnt-settings", st.secrets.anthropic_api_key && st.secrets.theirstack_api_key ? 0 : "!", true);
+    set("#cnt-settings", (st.secrets.anthropic_api_key || st.chatgpt?.only) && st.secrets.theirstack_api_key ? 0 : "!", true);
     const mode = { local: ["ok", "Local · this Mac"], shared: ["ok", "Mac + cloud database"], cloud: ["ok", "Hosted"] }[st.mode] || ["", st.mode];
     $("#modePill").innerHTML = `<span class="dot ${mode[0]}"></span>${mode[1]}`;
     $("#logoutBtn").hidden = !st.login;
@@ -1951,6 +1990,7 @@ $("#scrim").onclick = closeDrawer;
 $("#runBtn").onclick = runNow;
 $("#gsearch").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.value.trim()) searchJobs(e.target.value.trim()); });
 $(".search .kbd").addEventListener("click", openPalette);
+planSaid();
 refreshCounts().then(() => { // a new account sees the tour once; the guide can start it again
   const st = state.status, asked = new URLSearchParams(location.search).has("tour");
   if (asked) history.replaceState(null, "", "/" + location.hash);

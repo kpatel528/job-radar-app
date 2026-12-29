@@ -30,6 +30,7 @@ DEFAULT_SETTINGS: dict = {
     "entry_level_only": True,  # only internships / co-ops / new-grad roles are eligible
     "tailor_model": "openai:gpt-6.2-sol",  # Resume Studio's default model (pick another in the Tailor tab)
     "tailor_fast": False,  # OpenAI Fast mode for resumes you wait for: sooner, at twice the price. Never used for those made in advance
+    "chatgpt_only": False,  # the owner's AI runs on their ChatGPT plan, never on API keys (app/chatgpt.py)
     "budget": {"total_monthly": 40.0, "data_monthly": 19.0, "ai_monthly": 21.0, "daily": 3.0, "confirm_single_request_over": 0.75},
     # The owner's terms for people who use the owner's keys (app/shared.py). credit_price: USD for one TheirStack credit
     # ($19 for 1,500, theirstack.com/pricing, December 2026). left: what deleted accounts still owed.

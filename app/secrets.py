@@ -67,6 +67,7 @@ CATALOG: dict[str, dict] = {
 }
 KNOWN = {k: v["label"] for k, v in CATALOG.items()}
 INTERNAL = {"data_encryption_key"}
+AI_KEYS = {k for k, v in CATALOG.items() if v["group"] == "AI"}
 
 
 def _db_mode() -> bool:
@@ -82,7 +83,12 @@ def _env_value(name: str) -> str | None:
 
 
 def get(name: str) -> str | None:
-    """This account's own key, else the owner's when the owner shares it with them and they agreed to pay (app/shared.py)."""
+    """This account's own key, else the owner's when the owner shares it with them and they agreed to pay (app/shared.py).
+    None for the AI keys while the owner uses only the ChatGPT plan (app/chatgpt.py). People the owner shares keys with keep them."""
+    if name in AI_KEYS:
+        from . import chatgpt
+        if chatgpt.only():
+            return None
     v = own(name)
     if v:
         return v
