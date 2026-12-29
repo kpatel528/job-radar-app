@@ -270,12 +270,15 @@ JOB_TABS = ("top", "A", "B", "C", "linkedin", "sheet", "INTL", "all", "dismissed
 
 @app.get("/api/jobs")
 def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new: bool = True, show_ineligible: bool = False,
-         limit: int = Query(300, ge=1, le=500), after: int = Query(0, ge=0), posted_days: int = Query(0, ge=0, le=3650), sort: str = "best"):
+         limit: int = Query(300, ge=1, le=500), after: int = Query(0, ge=0), posted_days: int = Query(0, ge=0, le=3650), sort: str = "best",
+         hide_applied: bool = False):
     with db.session_scope() as s:
         cut = get_settings(s)["cutoffs"]
         latest = s.execute(select(func.max(Job.top_pick_run_id))).scalar()
 
-        def scope(t: str, ineligible: bool) -> list:
+        done = select(Application.job_id).where(Application.stage.not_in(reminders.ACTIVE_PRE_APPLY))  # applied, or further along
+
+        def scope(t: str, ineligible: bool, hide: bool = hide_applied) -> list:
             """The conditions behind one tab, with the filters the person has set."""
             w = [Job.dismissed.is_(t == "dismissed")]
             if t == "top":
@@ -290,6 +293,8 @@ def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new
                 w.append(Job.sources.any(JobSource.source_key.like("sheet:%")))
             if only_new and t not in ("top", "all", "dismissed"):
                 w.append(Job.is_new.is_(True))
+            if hide and t != "dismissed":
+                w.append(Job.id.not_in(done))
             if kind:
                 w.append(Job.employment_type == kind)
             if posted_days > 0:  # "posted in the last N days" (jobs without a posted date are left out)
@@ -328,11 +333,13 @@ def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new
         rows = s.execute(select(Job).options(joinedload(Job.company), *HEAVY).where(*where).order_by(*by, Job.id.desc()).limit(limit + 1)).scalars().all()
         more, rows = len(rows) > limit, rows[:limit]
         tallies = [func.count().filter(and_(*scope(t, show_ineligible))) for t in JOB_TABS]
-        *counts, wide = s.execute(select(*tallies, func.count().filter(and_(*scope(tab, True)))).select_from(Job)).one()
+        *counts, wide, unhidden = s.execute(select(*tallies, func.count().filter(and_(*scope(tab, True))),
+                                               func.count().filter(and_(*scope(tab, show_ineligible, False)))).select_from(Job)).one()
         counts = dict(zip(JOB_TABS, counts, strict=True))
         saved = dict(s.execute(select(Application.job_id, Application.stage).where(Application.job_id.in_([j.id for j in rows]))).all())
         out = [dict(job_out(j), stage=saved.get(j.id)) for j in rows]
-        return {"jobs": out, "hidden_ineligible": max(0, wide - counts[tab]) if tab in counts else 0, "more": more, "counts": counts}
+        return {"jobs": out, "hidden_ineligible": max(0, wide - counts[tab]) if tab in counts else 0,
+                "hidden_applied": max(0, unhidden - counts[tab]) if tab in counts else 0, "more": more, "counts": counts}
 
 
 @app.get("/api/jobs/{job_id}")

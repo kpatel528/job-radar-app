@@ -27,8 +27,8 @@ function ago(iso) {
 const TRACK = { A: "Quant", B: "SWE / Data", C: "IT", null: "—" };
 const ELIG = { ok: "Eligible", unclear: "Check eligibility", no: "Not eligible" };
 const VIEW = (() => { try { return JSON.parse(localStorage.getItem("jr.view") || "{}"); } catch { return {}; } })(); // the Jobs filters, remembered on this device
-const saveView = () => localStorage.setItem("jr.view", JSON.stringify({ tab: state.tab, kind: state.kind, onlyNew: state.onlyNew, showInelig: state.showInelig, posted: state.posted, sort: state.sort }));
-const state = { tab: "top", kind: "", onlyNew: true, showInelig: false, posted: "", sort: "best", ...VIEW, q: "", undo: [], pipeView: "list", pipeGroup: "All", pipeSort: "recent", pipeQ: "", settingsTab: "keys", kIdx: -1, status: null };
+const saveView = () => localStorage.setItem("jr.view", JSON.stringify({ tab: state.tab, kind: state.kind, onlyNew: state.onlyNew, showInelig: state.showInelig, hideApplied: state.hideApplied, posted: state.posted, sort: state.sort }));
+const state = { tab: "top", kind: "", onlyNew: true, showInelig: false, hideApplied: false, posted: "", sort: "best", ...VIEW, q: "", undo: [], pipeView: "list", pipeGroup: "All", pipeSort: "recent", pipeQ: "", settingsTab: "keys", kIdx: -1, status: null };
 
 // ---------------- icons (24px stroke) ----------------
 const ICONS = {
@@ -497,6 +497,7 @@ function noJobs(res) {
   const all = `<button data-set="tab:all">Show everything (${res.counts?.all ?? 0})</button>`;
   if (state.tab === "dismissed") return empty("Nothing dismissed", "Jobs you dismiss wait here, so you can put one back.");
   if (state.q || state.kind || state.posted) return empty("No job matches these filters", `${state.q ? `Nothing here mentions “${esc(state.q)}”. ` : ""}Remove a filter, or look in every tab.`, `<button class="primary" data-set="clear">Clear the filters</button>${all}`);
+  if (res.hidden_applied) return empty("You've applied to every job here", `${res.hidden_applied} already applied ${res.hidden_applied === 1 ? "job is" : "jobs are"} hidden.`, `<button class="primary" data-set="hideApplied:">Show applied jobs</button>${res.counts?.all ? all : ""}`);
   if (state.onlyNew && !["top", "all"].includes(state.tab)) return empty("Nothing new here since the last search", "Older jobs in this tab are hidden while “New only” is on.", `<button class="primary" data-set="onlyNew:">Show older jobs too</button>${all}`);
   if (state.tab === "top") return empty("No top picks from the latest search", "Top picks are the best matches you're eligible for, posted in the last 24 hours. Searches run twice a day.", `<button class="primary" data-do="runNow">Run search now</button>${all}`);
   return empty("No jobs in this tab yet", "They appear here as searches find them.", all);
@@ -504,14 +505,14 @@ function noJobs(res) {
 async function pageJobs() {
   saveView();
   const ask = (state.asked = Symbol("jobs"));
-  const view = [state.tab, state.kind, state.q, state.onlyNew, state.showInelig, state.posted, state.sort].join("|");
+  const view = [state.tab, state.kind, state.q, state.onlyNew, state.showInelig, state.hideApplied, state.posted, state.sort].join("|");
   if (state.jobsView !== view) Object.assign(state, { jobsView: view, jobsShown: 100 }); // a different list starts again from the top
-  const params = new URLSearchParams({ limit: Math.min(500, state.jobsShown), tab: state.tab, kind: state.kind, q: state.q, only_new: state.onlyNew, show_ineligible: state.showInelig, posted_days: state.posted || 0, sort: state.sort });
+  const params = new URLSearchParams({ limit: Math.min(500, state.jobsShown), tab: state.tab, kind: state.kind, q: state.q, only_new: state.onlyNew, show_ineligible: state.showInelig, hide_applied: !!state.hideApplied, posted_days: state.posted || 0, sort: state.sort });
   const res = await api("/api/jobs?" + params);
   if (state.asked !== ask || state.lastPage !== "jobs") return; // a later choice, or another page, has taken over
   const typing = document.activeElement?.id === "fQ", keep = $(".jrow.kfocus")?.dataset.id, total = res.counts?.[state.tab] ?? res.jobs.length;
   $("#main").innerHTML = `
-    ${pageHead("Jobs", `${total} ${total === 1 ? "job" : "jobs"}${res.hidden_ineligible ? `, ${res.hidden_ineligible} you're not eligible for hidden` : ""}`, `<button class="ghost sm keys-btn" data-do="shortcuts">Keyboard shortcuts <span class="kbd">?</span></button>`)}
+    ${pageHead("Jobs", `${total} ${total === 1 ? "job" : "jobs"}${res.hidden_ineligible ? `, ${res.hidden_ineligible} you're not eligible for hidden` : ""}${res.hidden_applied ? `, ${res.hidden_applied} already applied hidden` : ""}`, `<button class="ghost sm keys-btn" data-do="shortcuts">Keyboard shortcuts <span class="kbd">?</span></button>`)}
     <div class="tabs" role="tablist" aria-label="Kind of job">${TABS.filter(([k]) => k !== "sheet" || res.counts?.sheet || state.tab === k).map(([k, l]) => `<button role="tab" aria-selected="${state.tab === k}" class="${state.tab === k ? "on" : ""}" data-tab="${k}">${l}<span class="count">${res.counts?.[k] ?? ""}</span></button>`).join("")}</div>
     <div class="filters">
       <input id="fQ" type="search" placeholder="Title, company or description" aria-label="Filter jobs" value="${esc(state.q)}">
@@ -520,6 +521,7 @@ async function pageJobs() {
       <select id="fPosted" aria-label="Posted within"><option value="">Posted any time</option>${[["1", "Last 24 hours"], ["3", "Last 3 days"], ["7", "Last 7 days"], ["14", "Last 14 days"], ["30", "Last 30 days"]].map(([v, l]) => `<option value="${v}" ${state.posted === v ? "selected" : ""}>${l}</option>`).join("")}</select>
       <label class="check"><input type="checkbox" id="fNew" ${state.onlyNew ? "checked" : ""}> New only</label>
       <label class="check"><input type="checkbox" id="fInel" ${state.showInelig ? "checked" : ""}> Show ineligible</label>
+      <label class="check"><input type="checkbox" id="fApplied" ${state.hideApplied ? "checked" : ""}> Hide applied</label>
       ${state.q || state.kind || state.posted ? `<button class="ghost sm" data-set="clear">Clear filters</button>` : ""}
     </div>
     ${jobList(res.jobs, noJobs(res), state.sort === "newest")}<div class="more" id="more"></div>`;
@@ -529,6 +531,7 @@ async function pageJobs() {
   $("#fSort").onchange = (e) => set({ sort: e.target.value });
   $("#fPosted").onchange = (e) => set({ posted: e.target.value, ...(e.target.value ? { onlyNew: false } : {}) });
   $("#fNew").onchange = (e) => set({ onlyNew: e.target.checked });
+  $("#fApplied").onchange = (e) => set({ hideApplied: e.target.checked });
   $("#fInel").onchange = (e) => set({ showInelig: e.target.checked });
   let wait; const q = $("#fQ");
   q.oninput = () => { clearTimeout(wait); wait = setTimeout(() => { $("#gsearch").value = q.value.trim(); set({ q: q.value.trim() }); }, 300); };
@@ -536,7 +539,7 @@ async function pageJobs() {
   $$("[data-set]").forEach((b) => (b.onclick = () => {
     const [k, v = ""] = b.dataset.set.split(":");
     if (k === "clear") { $("#gsearch").value = ""; return set({ q: "", kind: "", posted: "" }); }
-    return set({ [k]: k === "onlyNew" ? !!v : v });
+    return set({ [k]: ["onlyNew", "hideApplied"].includes(k) ? !!v : v });
   }));
   bindJobRows($("#main"), pageJobs);
   const more = (on) => { $("#more").innerHTML = on ? `<button>Show more jobs</button>` : ""; if (on) $("#more button").onclick = nextJobs; };

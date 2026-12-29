@@ -241,6 +241,14 @@ def test_job_counts_undo_and_company_search_stay_within_an_account(site):
     assert [j["id"] for j in r["jobs"]] == [jid] and r["counts"]["all"] == 0
     assert c.post(f"/api/jobs/{jid}/restore", headers=H).status_code == 200
     assert c.get("/api/jobs?tab=all").json()["counts"]["dismissed"] == 0
+    hide = "/api/jobs?tab=all&hide_applied=true"
+    assert c.post(f"/api/jobs/{jid}/save", headers=H).status_code == 200
+    assert len(c.get(hide).json()["jobs"]) == 1  # saved, not applied yet
+    assert c.post(f"/api/jobs/{jid}/already-applied", headers=H).status_code == 200
+    r = c.get(hide).json()
+    assert r["jobs"] == [] and r["counts"]["all"] == 0 and r["hidden_applied"] == 1
+    r = c.get("/api/jobs?tab=all").json()
+    assert len(r["jobs"]) == 1 and r["hidden_applied"] == 0  # off: nothing is hidden
     with db.session_scope() as s:
         theirs = s.execute(select(Job.id)).scalar()
     assert theirs != jid and c.post(f"/api/jobs/{theirs}/restore", headers=H).status_code == 404
