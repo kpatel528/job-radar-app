@@ -29,6 +29,7 @@ from . import (
     autopilot,
     bakeoff,
     budget,
+    chatgpt,
     cron,
     db,
     documents,
@@ -92,12 +93,15 @@ app.include_router(observability.router)
 app.include_router(routes_mail.router)
 app.include_router(routes_network.router)
 app.include_router(routes_bills.router)
+app.include_router(chatgpt.router)
 
 
 @app.on_event("startup")
 def _startup():
     db.init()
-    if not runtime.CLOUD:
+    if runtime.mac_writer():
+        scheduler.start_writer()
+    elif not runtime.CLOUD:
         scheduler.start()
 
 
@@ -106,6 +110,8 @@ async def guard(request: Request, call_next):
     """1) Login (cloud, or when JR_PASSWORD is set). 2) CSRF: state-changing API calls must carry X-JR: 1,
     which other websites can't add to a request to this app without a CORS preflight (never allowed)."""
     path = request.url.path
+    if runtime.mac_writer() and request.url.hostname not in ("127.0.0.1", "localhost"):  # live data without a login: only this Mac may ask, never a site that points its name here
+        return JSONResponse({"detail": "Open Job Radar at http://127.0.0.1:8765"}, status_code=403)
     if routes_extra.is_open(path):
         return await call_next(request)
     uid = tenancy.OWNER  # the Mac app (no login) is the owner

@@ -47,7 +47,20 @@ keep it safe. Without it, the encrypted data can't be read. Personal files (`PRO
 excluded from the deployment bundle by `.vercelignore`.
 
 **Use both at once:** start the Mac app with the same `DATABASE_URL` and `JR_MASTER_KEY` (from `.env.cloud`), and resumes compiled with
-pdfLaTeX on the Mac show up on the website.
+pdfLaTeX on the Mac show up on the website. `./run.sh --live` does this, reading `DATABASE_URL` from `.env.local` and `JR_MASTER_KEY`
+from `.env.cloud`. Only this Mac can open it, and it runs no searches, sheets or emails: the website keeps doing those.
+
+## Your ChatGPT plan
+Resumes and cover letters can use the usage included in your ChatGPT plan instead of a paid API key, through OpenAI's
+[Sign in with ChatGPT](https://developers.openai.com/siwc). OpenAI allows this for open-source apps on your own computer, so it works in
+the Job Radar on your Mac and not on the hosted site.
+1. Run `./run.sh --live` and open http://127.0.0.1:8765.
+2. Settings → ChatGPT plan → **Continue with ChatGPT**, and allow it on OpenAI's page.
+3. In the extension's My details, change the Job Radar address to `http://127.0.0.1:8765`. The key stays the same.
+
+`scripts/install_login_item.sh --live` starts it every time you log in. While the Mac is on, it makes the waiting resumes at 12 minutes
+past each hour. When the Mac is off or you reach your limit, work waits. It moves to your API key only if you tick that box. The sign-in
+is kept in `~/.config/job-radar/chatgpt.json`, readable by you only.
 
 ## API keys: Settings → API keys
 Paste each key into its box. It is stored (Keychain or encrypted database), never shown again, and only sent to its own provider. The

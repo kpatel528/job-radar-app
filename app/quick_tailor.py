@@ -18,7 +18,7 @@ from pathlib import Path
 
 from rapidfuzz import fuzz
 
-from . import ai_models, budget, documents, latex
+from . import ai_models, budget, chatgpt, documents, latex
 from . import bank as bankmod
 from .facts import _gaps_mentioned
 from .models import LLMCall
@@ -214,20 +214,23 @@ def _call_model(s, settings, model_id: str, library: str, jd: str, company: str,
     user = (f"Company: {company or '(read it from the posting)'}\nJob title: {title or '(read it from the posting)'}\n\n"
             f"JOB POSTING:\n{jd.strip()[:20000]}{extra}")
     provider, model = ai_models.split(model_id)
+    if provider == "openai" and (why := chatgpt.refuses(settings)):  # you chose your ChatGPT plan: don't use the paid key instead
+        raise chatgpt.PlanLimit(why)
+    plan_pays = ai_models.on_plan(model_id)
     pi, po = ai_models.price(model_id)
     est = (((len(SYSTEM) + len(library) + len(user)) // 3) / 1e6 * pi + 9000 / 1e6 * po) * (ai_models.FAST.get(model_id, 1) if fast else 1)
     budget.check(s, settings, "ai", est, confirmed=True, provider=provider)
     s.commit()  # hand the DB connection back while the AI works (up to a few minutes); parallel runs would exhaust the pool
     try:
-        plan, tin, tout, secs = ai_models.call(model_id, SYSTEM, library, user, SCHEMA, quick=not extra, fast=fast)
+        plan, tin, tout, secs = ai_models.call(model_id, SYSTEM, library, user, SCHEMA, quick=not extra, fast=fast, **({"plan": True} if plan_pays else {}))
     except ai_models.ModelError as e:
         s.add(LLMCall(provider=provider, model=model, task="tailor", est_cost=est, status=f"error: {str(e)[:120]}"))
         raise
-    cost = ai_models.cost(model_id, tin, tout, fast)
+    cost = 0.0 if plan_pays else ai_models.cost(model_id, tin, tout, fast)
     s.add(LLMCall(provider=provider, model=model, task="tailor", tokens_in=tin, tokens_out=tout, est_cost=est, cost=cost, status="ok"))
     budget.record(s, "ai", cost, f"tailor:{model}", provider)
     return _normalize(plan), {"model": model_id, "model_label": ai_models.BY_ID[model_id]["label"], "cost": round(cost, 5),
-                              "seconds": round(secs, 1), "tokens_in": tin, "tokens_out": tout}
+                              "seconds": round(secs, 1), "tokens_in": tin, "tokens_out": tout, **({"plan": True} if plan_pays else {})}
 
 
 def _normalize(plan: dict) -> dict:

@@ -1359,8 +1359,10 @@ const settingsTabs = {};
 async function pageSettings() {
   state.me ||= await api("/api/me");
   const tabs = state.me.owner
-    ? [["setup", "Get started"], ["keys", "API keys"], ["discord", "Discord bot"], ["extension", "Extension"], ...(state.me.cloud ? [["accounts", "Accounts"], ["bill", "Shared keys & bills"]] : []), ["scoring", "Scoring & budget"], ["advanced", "Resume, AI & data"], ...(state.me.sign_in ? [["security", "Sign-in"]] : [])]
+    ? [["setup", "Get started"], ["keys", "API keys"], ["chatgpt", "ChatGPT plan"], ["discord", "Discord bot"], ["extension", "Extension"], ...(state.me.cloud ? [["accounts", "Accounts"], ["bill", "Shared keys & bills"]] : []), ["scoring", "Scoring & budget"], ["advanced", "Resume, AI & data"], ...(state.me.sign_in ? [["security", "Sign-in"]] : [])]
     : [["setup", "Get started"], ["keys", "Gmail & API keys"], ["extension", "Extension"], ["scoring", "Scoring & budget"], ["bill", "Usage & bill"], ["security", "Sign-in"]];
+  const asked = location.hash.split("/")[1];  // #settings/chatgpt opens that tab
+  if (asked) { state.settingsTab = asked; history.replaceState(null, "", "#settings"); }
   if (!tabs.some(([k]) => k === state.settingsTab)) state.settingsTab = "setup";
   $("#main").innerHTML = `${pageHead("Settings")}<div class="tabs">${tabs.map(([k, l]) => `<button data-st="${k}" aria-pressed="${state.settingsTab === k}" class="${state.settingsTab === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="stBody"></div>`;
   $$("[data-st]").forEach((b) => (b.onclick = () => { state.settingsTab = b.dataset.st; pageSettings(); }));
@@ -1394,6 +1396,47 @@ settingsTabs.keys = async (el) => {
     const d = $('[data-a="del"]', row);
     if (d) d.onclick = async () => { if (!(await sure("Remove this key?", "Whatever uses it stops working until you add a key again.", "Remove"))) return; await api(`/api/secrets/${encodeURIComponent(name)}`, { method: "DELETE" }); toast("Removed"); settingsTabs.keys(el); };
   });
+};
+
+// ---------------- Writing with your own ChatGPT plan (owner only; the sign-in works on the Mac) ----------------
+settingsTabs.chatgpt = async (el) => {
+  const c = await api("/api/chatgpt"), local = "http://127.0.0.1:8765";
+  const usage = `<a href="${esc(c.usage)}" target="_blank" rel="noopener">Manage usage ↗</a>`;
+  const seen = c.seen && Date.now() - new Date(c.seen) < 2 * 3600e3;
+  const go = (id, label) => `<button class="gptbtn" id="${id}"><img src="/static/chatgpt.svg" alt="" width="18" height="18">${label}</button>`;
+  const status = c.connected ? `<p class="small"><span class="dot ok"></span> Using ChatGPT plan${c.email ? `, signed in as <b>${esc(c.email)}</b>` : ""}. ${usage}</p>` : `<p class="small"><span class="dot"></span> Not signed in${c.on ? ", so resumes and cover letters are waiting" : ""}.</p>`;
+  el.innerHTML = `${c.note ? `<div class="banner bad" role="alert"><span class="grow">${esc(c.note)}</span></div>` : ""}
+    ${c.paused ? `<div class="banner warn" role="status"><span class="grow"><b>Usage limit reached.</b> ${esc(c.paused.split(" See ")[0])} Job Radar tries again within half an hour.</span><a class="btn" href="${esc(c.usage)}" target="_blank" rel="noopener">Manage usage</a></div>` : ""}
+    <div class="card"><h2>Use your ChatGPT plan</h2>
+      <p class="small">Write resumes and cover letters with the usage included in your ChatGPT plan, not your paid API key. They are written with ${esc(c.model)}.</p>
+      ${c.here ? `${status}<div class="actionbar">${c.connected ? `<button id="cgTest">Test</button><button id="cgOther">Use another account</button><button class="danger" id="cgOut">Sign out</button>` : `${go("cgGo", "Continue with ChatGPT")}${c.known ? `<button id="cgOther">Use another account</button>` : ""}`}</div>
+        <p class="tiny muted">You sign in on OpenAI's own page. Job Radar never sees your password or your chats. The sign-in is kept in a file on this Mac that only you can read, never on your website.</p>`
+      : `<p class="small">${c.on ? `<span class="dot ${seen ? "ok" : ""}"></span> On. ${c.seen ? `Your Mac was last on: ${esc(fmtDate(c.seen)).replace(/\.$/, "")}.` : ""}` : `<span class="dot"></span> Not set up.`} OpenAI allows this only for apps on your own computer, so it runs in the Job Radar on your Mac.</p>
+        <div class="actionbar"><a class="btn primary" href="${local}/#settings/chatgpt" target="_blank" rel="noopener">Open it on this Mac</a></div>
+        <p class="tiny muted">If that page doesn't open, start Job Radar there with <code>./run.sh --live</code>.</p>`}</div>
+    ${c.here && !c.live ? `<div class="banner info"><span class="grow">This Job Radar uses its own data, not your website's. To write for your website, start it with <code>./run.sh --live</code>.</span></div>` : ""}
+    <div class="card"><h2>When the plan can't be used</h2>
+      <p class="small">Your Mac may be off, or you may have reached your limit. Resumes and cover letters then wait, and nothing is charged.</p>
+      <label class="check"><input type="checkbox" id="cgKey" ${c.fallback ? "checked" : ""}> Use my API key instead of waiting (this costs money)</label>
+      ${c.here ? "" : `<p class="tiny muted">With this on, resumes you ask for on this website always use the key.</p>`}</div>
+    <div class="card"><h2>What uses what</h2><ul class="small">
+      <li><b>Your plan:</b> resumes and cover letters, and everything else Job Radar writes with OpenAI while you use it on your Mac.</li>
+      <li><b>Your API keys:</b> reading and matching new jobs, the morning Network drafts, and any model that isn't OpenAI's.</li>
+      <li><b>The extension:</b> under My details, Job Radar, change the address to <code>${local}</code>. The key stays the same.</li></ul></div>`;
+  const begin = (another) => async (e) => { e.currentTarget.disabled = true; try { location.href = (await api("/api/chatgpt/start", { method: "POST", body: JSON.stringify({ another }) })).url; } catch (x) { toast(x.message, "err"); settingsTabs.chatgpt(el); } };
+  if ($("#cgGo")) $("#cgGo").onclick = begin(false);
+  if ($("#cgOther")) $("#cgOther").onclick = begin(true);
+  if ($("#cgTest")) $("#cgTest").onclick = async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api("/api/chatgpt/check"); toast(r.detail, r.ok ? "ok" : "err"); } catch (x) { toast(x.message, "err"); } b.disabled = false; };
+  if ($("#cgOut")) $("#cgOut").onclick = async () => {
+    if (!(await sure("Sign out of ChatGPT?", "Resumes and cover letters go back to your paid API key.", "Sign out"))) return;
+    const r = await api("/api/chatgpt/sign-out", { method: "POST" });
+    toast(r.confirmed ? "Signed out" : "Signed out here. OpenAI didn't confirm it, so also disconnect Job Radar in ChatGPT's settings.", r.confirmed ? "ok" : "err"); settingsTabs.chatgpt(el); };
+  $("#cgKey").onchange = async (e) => { try { await api("/api/chatgpt", { method: "PUT", body: JSON.stringify({ fallback: e.target.checked }) }); toast("Saved", "ok"); } catch (x) { e.target.checked = !e.target.checked; toast(x.message, "err"); } };
+  if (c.welcome) {
+    const m = modal(`<h2>You're using your ChatGPT plan</h2><p class="small">Resumes and cover letters now use the usage included in your plan. You can see it and set a limit for Job Radar in ChatGPT's settings.</p>
+      <div class="actionbar" style="justify-content:flex-end"><a class="btn" href="${esc(c.usage)}" target="_blank" rel="noopener">Manage usage</a><button class="primary" id="cgOk">Got it</button></div>`, () => api("/api/chatgpt/got-it", { method: "POST" }).catch(() => {}));
+    $("#cgOk", m).onclick = () => m.remove();
+  }
 };
 
 // ---------------- Get started: 3 keys + what jobs you want ----------------
@@ -1592,7 +1635,7 @@ settingsTabs.security = async (el) => {
 
 // ---------------- Browser extension ----------------
 settingsTabs.extension = async (el, key = "") => {
-  const [st, ad] = await Promise.all([api("/api/extension"), api("/api/advance")]), t = ad.today;
+  const [st, ad, cg] = await Promise.all([api("/api/extension"), api("/api/advance"), state.me.owner ? api("/api/chatgpt") : {}]), t = ad.today;
   const made = `${t.built} ${t.built === 1 ? "resume" : "resumes"} made today${t.cost ? ` for $${t.cost.toFixed(2)}` : ""}`;
   el.innerHTML = `<div class="card"><h2>Connect the job form extension</h2>
       <p class="small">The extension reads your apply list, has Resume Studio build a resume for each job, fills the form and stops before Submit. It uses its own key, which can't open your settings, API keys or other documents.</p>
@@ -1611,7 +1654,7 @@ settingsTabs.extension = async (el, key = "") => {
       <label class="field" style="max-width:220px"><span>Most in one day</span><input id="adMost" type="number" min="1" max="60" value="${N(ad.most)}"></label>
       <div class="actionbar"><button class="primary" id="adSave">Save</button></div>
       <p class="small">${esc(made)}. ${ad.on ? `${N(ad.waiting)} waiting. ${N(t.no_text)} had no full description to read.` : "Switched off."}</p>
-      <p class="tiny muted">Today's limit is about $${ad.share.toFixed(2)}: an even share of what's left of this month's AI budget. Change the budget under Scoring & budget.</p></div>
+      <p class="tiny muted">${cg.on ? `Made on your Mac with your ChatGPT plan, while it is on${cg.fallback ? ", else with your API key. With the key, today's" : ". See ChatGPT plan in Settings."}` : "Today's"}${cg.on && !cg.fallback ? "</p>" : ` limit is about $${ad.share.toFixed(2)}: an even share of what's left of this month's AI budget. Change the budget under Scoring & budget.</p>`}</div>
     ${state.me.cloud ? `<div class="card"><h2>Works while your computer is off</h2><ul class="small">
       <li>Job search at ${esc(ad.searches.join(" and "))}</li>${ad.sheets.length ? `<li>Job sheets at ${esc(ad.sheets.join(" and "))}</li>` : ""}
       <li>Job emails, if Gmail is connected, and the Network page every morning</li><li>Reminders, and replies to your networking emails, every hour</li><li>Resumes in advance, every hour</li></ul>
@@ -1954,7 +1997,7 @@ $(".search .kbd").addEventListener("click", openPalette);
 refreshCounts().then(() => { // a new account sees the tour once; the guide can start it again
   const st = state.status, asked = new URLSearchParams(location.search).has("tour");
   if (asked) history.replaceState(null, "", "/" + location.hash);
-  if (asked || (st && !st.last_run && !localStorage.getItem("jr.tour"))) tour();
+  if (asked || (st && !st.last_run && state.settingsTab !== "chatgpt" && !localStorage.getItem("jr.tour"))) tour();
 }); setInterval(refreshCounts, 60000);
 bgRender(); bgPoll();
 if (BG.tasks.some((t) => t.kind === "search" && t.status === "running")) { $("#runBtn").disabled = true; $("#runBtn").textContent = "Searching…"; }

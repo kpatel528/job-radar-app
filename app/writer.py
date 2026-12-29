@@ -6,10 +6,13 @@ import json
 
 import httpx
 
-from . import budget, secrets
+from . import ai_models, budget, chatgpt, secrets
 from .models import LLMCall
 
 KEY_NAME = {"anthropic": "anthropic_api_key", "openai": "openai_api_key", "gemini": "gemini_api_key"}
+
+
+PLAN_ONLY = {"cover_letter", "tailor_rewrite"}  # what the live site also leaves to the Mac once you chose your ChatGPT plan
 
 
 class WriterUnavailable(Exception):
@@ -22,6 +25,10 @@ def available(provider: str) -> bool:
 
 def generate(s, settings, system: str, user: str, schema: dict, task: str, provider: str | None = None, model: str | None = None,
              max_tokens: int = 3000, confirmed: bool = False) -> dict:
+    if provider is None and chatgpt.covers():
+        return _on_plan(s, settings, system, user, schema, task)
+    if provider is None and (chatgpt.here() or task in PLAN_ONLY) and (why := chatgpt.refuses(settings)):
+        raise chatgpt.PlanLimit(why)
     provider = provider or settings["writing"]["provider"]
     model = model or settings["writing"]["model"]
     key = secrets.get(KEY_NAME[provider])
@@ -42,6 +49,22 @@ def generate(s, settings, system: str, user: str, schema: dict, task: str, provi
     cost = budget.estimate(model, tin, tout)
     s.add(LLMCall(provider=provider, model=model, task=task, tokens_in=tin, tokens_out=tout, est_cost=est, cost=cost))
     budget.record(s, "ai", cost, f"{task}:{model}", provider)
+    return data
+
+
+def _on_plan(s, settings, system, user, schema, task) -> dict:
+    """The same work on your ChatGPT plan, with the OpenAI model chosen for resumes. Costs nothing extra."""
+    model_id = chatgpt.model(settings)
+    name = model_id.split(":")[1]
+    try:
+        text, tin, tout = chatgpt.ask(name, system, user, schema)
+        data = json.loads(text)
+    except chatgpt.PlanLimit:
+        raise
+    except (ai_models.ModelError, ValueError) as e:
+        s.add(LLMCall(provider="openai", model=name, task=task, est_cost=0, status=f"error: {str(e)[:120]}"))
+        raise WriterUnavailable(str(e)[:200]) from e
+    s.add(LLMCall(provider="openai", model=name, task=task, tokens_in=tin, tokens_out=tout, est_cost=0, cost=0))
     return data
 
 

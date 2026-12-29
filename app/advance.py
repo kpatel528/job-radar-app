@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 from sqlalchemy import func, or_, select, update
 
-from . import budget, cron, db, direct, network, notify, tenancy
+from . import ai_models, budget, chatgpt, cron, db, direct, network, notify, tenancy
 from .config import TZ
 from .models import Job, utcnow
 from .normalize import norm_title
@@ -223,6 +223,9 @@ def build(stop_at: float, now: datetime | None = None) -> dict | None:
         conf = settings["advance"]
         if not conf["on"] or stop_at - time.monotonic() < NEEDS_SECONDS:
             return None
+        model = ai_models.usable(settings)
+        if model.startswith("openai:") and not ai_models.on_plan(model) and not chatgpt.stands_in(settings, now):
+            return None  # your Mac makes them, with your ChatGPT plan
         ids = [j.id for j in waiting(s, now)]
         day = _today(cron._marks(s)[1], now)
     if not ids:
@@ -232,7 +235,7 @@ def build(stop_at: float, now: datetime | None = None) -> dict | None:
         with db.session_scope() as s:
             room = share(s, settings, now, day["cost"])
         each = day["cost"] / day["built"] if day["built"] and day["cost"] else GUESS
-        n = min(WORKERS, conf["most"] - day["built"], int((room - day["cost"]) / each))
+        n = min(WORKERS, conf["most"] - day["built"], WORKERS if ai_models.on_plan(model) else int((room - day["cost"]) / each))
         if n < 1:
             break
         now_ids, ids = ids[:n], ids[n:]

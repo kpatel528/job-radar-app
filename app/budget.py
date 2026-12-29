@@ -44,6 +44,8 @@ def spent(s) -> dict:
 
 
 def check(s, settings: dict, category: str, est: float, confirmed: bool = False, provider: str | None = None) -> None:
+    if est <= 0:  # on your ChatGPT plan: no money is spent
+        return
     shared.check(s, provider, est)  # on the owner's key: also the monthly limit the owner set for this person
     b = settings["budget"]
     sp = spent(s)

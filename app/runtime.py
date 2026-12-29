@@ -4,7 +4,7 @@ local  (default): your Mac. SQLite file, macOS Keychain, files on disk, APSchedu
 cloud  (Vercel, or JR_MODE=cloud): Postgres from DATABASE_URL, keys encrypted in the database with JR_MASTER_KEY,
        bank/documents/profile stored in the database, Vercel Cron instead of APScheduler, password login.
 shared (Mac with DATABASE_URL set): the Mac app works on the same Postgres database as the cloud app, so pdfLaTeX
-       builds on the Mac show up on the website.
+       builds on the Mac show up on the website. `./run.sh --live` starts it this way (see mac_writer below).
 """
 from __future__ import annotations
 
@@ -32,6 +32,12 @@ def database_url() -> str | None:
 def db_storage() -> bool:
     """Bank, documents and profile live in the database (needed whenever the cloud app must see them)."""
     return CLOUD or bool(database_url()) or _env("JR_DB_STORAGE") == "1"
+
+
+def mac_writer() -> bool:
+    """./run.sh --live: this Mac works on the live site's data to write with your ChatGPT plan. The site keeps doing the searches,
+    sheets, emails and reminders, so nothing is done (or paid for) twice."""
+    return not CLOUD and _env("JR_MAC_WRITER") == "1"
 
 
 def master_key() -> str | None:

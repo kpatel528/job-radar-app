@@ -58,7 +58,18 @@ def split(model_id: str) -> tuple[str, str]:
     return p, m
 
 
+def on_plan(model_id: str) -> bool:
+    """Paid by the owner's ChatGPT plan, so it costs nothing extra (app/chatgpt.py)."""
+    from . import chatgpt
+    return chatgpt.covers(model_id)
+
+
 def price(model_id: str) -> tuple[float, float]:
+    """What a request costs now: nothing on the ChatGPT plan, else the list price."""
+    return (0.0, 0.0) if on_plan(model_id) else list_price(model_id)
+
+
+def list_price(model_id: str) -> tuple[float, float]:
     return BY_ID.get(model_id, {}).get("price", (5.0, 25.0))
 
 
@@ -69,38 +80,57 @@ def cost(model_id: str, tin: int, tout: int, fast: bool = False) -> float:
 
 def usable(settings: dict) -> str:
     """The model chosen in Resume Studio, or the best one there is a key for when the chosen one has none."""
+    from . import chatgpt
     want = settings.get("tailor_model") or DEFAULT
-    if want in BY_ID and secrets.get(KEY[split(want)[0]]):
+    if want.startswith("openai:") and want in BY_ID and chatgpt.refuses(settings):
+        return want  # it waits for your ChatGPT plan: don't pick another company's paid model instead
+    if want in BY_ID and (on_plan(want) or secrets.get(KEY[split(want)[0]])):
         return want
     have = {p for p, k in KEY.items() if secrets.get(k)}
     return next((m for m in ("anthropic:claude-sonnet-5-6", *BY_ID) if m.split(":")[0] in have), want)
 
 
 def catalog() -> list[dict]:
-    have = {p: bool(secrets.get(k)) for p, k in KEY.items()}
+    from . import chatgpt
+    plan = chatgpt.covers()
+    have = {p: bool(secrets.get(k)) or (plan and p == "openai") for p, k in KEY.items()}
     return [{**{k: v for k, v in m.items() if k != "price"}, "provider": m["id"].split(":")[0],
              "provider_label": PROVIDER_LABEL[m["id"].split(":")[0]], "available": have[m["id"].split(":")[0]],
-             "typical_cost": round(cost(m["id"], *TYPICAL), 4)} for m in MODELS]
+             "plan": plan and m["id"].startswith("openai:"),
+             "typical_cost": 0.0 if plan and m["id"].startswith("openai:") else round(sum(n / 1e6 * p for n, p in zip(TYPICAL, m["price"], strict=True)), 4)} for m in MODELS]
 
 
-def call(model_id: str, system: str, library: str, user: str, schema: dict, max_tokens: int = 16000, *, quick: bool = False, fast: bool = False) -> tuple[dict, int, int, float]:
+def call(model_id: str, system: str, library: str, user: str, schema: dict, max_tokens: int = 16000, *, quick: bool = False, fast: bool = False, plan: bool = False) -> tuple[dict, int, int, float]:
     """Returns (parsed JSON, tokens in, tokens out incl. reasoning, seconds). `quick`: think less first. `fast`: pay for Fast mode.
-    Both are ignored for models they weren't checked with."""
+    Both are ignored for models they weren't checked with. `plan`: counted as paid by the ChatGPT plan, so never use a key."""
+    from . import chatgpt
     provider, model = split(model_id)
+    t0 = time.time()
+    if provider == "openai" and on_plan(model_id):
+        text, tin, tout = chatgpt.ask(model, system + "\n\nCANDIDATE FACT LIBRARY:\n" + library, user, schema,
+                                      {"effort": "low"} if quick and model_id in QUICK else None)
+        return _parsed(model_id, text), tin, tout, time.time() - t0
+    if provider == "openai" and chatgpt.here() and (why := chatgpt.refuses()):
+        raise chatgpt.PlanLimit(why)
+    if plan:  # a request running beside this one just reached the limit
+        raise chatgpt.PlanLimit("You've just reached your ChatGPT limit. Try again to use your API key.")
     key = secrets.get(KEY[provider])
     if not key:
         raise ModelError(f"Add your {KEY_LABEL[provider]} in Settings → API keys to use {BY_ID[model_id]['label']}.")
-    t0 = time.time()
     fn = {"anthropic": _anthropic, "openai": _openai, "gemini": _gemini, "openrouter": _openrouter}[provider]
     kw = {**({"reasoning": {"effort": "low"}} if quick and model_id in QUICK else {}), **({"service_tier": "fast"} if fast and model_id in FAST else {})}
     text, tin, tout = fn(key, model, system, library, user, schema, max_tokens, **({"extra": kw} if kw else {}))
+    return _parsed(model_id, text), tin, tout, time.time() - t0
+
+
+def _parsed(model_id: str, text: str) -> dict:
     try:
         data = json.loads(_strip_fence(text))
     except json.JSONDecodeError as e:
         raise ModelError(f"{BY_ID[model_id]['label']} returned an answer that couldn't be read. Try again or pick another model.") from e
     if not isinstance(data, dict):
         raise ModelError(f"{BY_ID[model_id]['label']} returned an answer in the wrong shape.")
-    return data, tin, tout, time.time() - t0
+    return data
 
 
 def _strip_fence(t: str) -> str:

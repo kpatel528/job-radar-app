@@ -24,7 +24,7 @@ def _prices(t: dict) -> dict:
     with db.session_scope() as s:
         model = get_settings(s)["tailor_model"]
     m = ai_models.BY_ID.get(model) or ai_models.BY_ID[ai_models.DEFAULT]
-    return {"model": m["label"], "resume": round(ai_models.cost(m["id"], *ai_models.TYPICAL), 3), "jobs": t["theirstack"], "credit": t["credit_price"]}
+    return {"model": m["label"], "resume": round(sum(n / 1e6 * p for n, p in zip(ai_models.TYPICAL, m["price"], strict=True)), 3), "jobs": t["theirstack"], "credit": t["credit_price"]}
 
 
 @router.get("/api/bill")

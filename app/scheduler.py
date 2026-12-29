@@ -89,6 +89,22 @@ def missed_slots(now: datetime | None = None) -> list[str]:
     return missed
 
 
+def _write():
+    from . import chatgpt
+    chatgpt.hourly()
+
+
+def start_writer():
+    """`./run.sh --live`: only the resumes made in advance, a few minutes after the site's own hourly check (when the database is
+    awake anyway). The site does everything else, so nothing runs twice. A Mac that slept through it catches up when it wakes."""
+    global sched
+    if not sched:
+        sched = BackgroundScheduler(timezone=str(TZ))
+        sched.add_job(_write, "cron", minute=12, id="writer", misfire_grace_time=3600, coalesce=True, max_instances=1)
+        sched.start()
+    return sched
+
+
 def start():
     global sched
     if sched:

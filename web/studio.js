@@ -227,9 +227,9 @@ async function studioTailor(el) {
   try { mm = await studioModels(); } catch (e) { mm = { models: [], default: "" }; }
   const d = studioDraft();
   const groups = [...new Set(mm.models.map((m) => m.provider_label))];
-  const opt = (m) => `<option value="${m.id}" ${m.id === mm.default ? "selected" : ""} ${m.available ? "" : "disabled"}>${esc(m.label)} · ~${money(m.typical_cost)}${m.available ? "" : " (add key)"}</option>`;
+  const opt = (m) => `<option value="${m.id}" ${m.id === mm.default ? "selected" : ""} ${m.available ? "" : "disabled"}>${esc(m.label)} · ${m.plan ? "ChatGPT plan" : `~${money(m.typical_cost)}`}${m.available ? "" : " (add key)"}</option>`;
   const running = BG.tasks.find((t) => t.id === studio.pendingId && t.status === "running");
-  const canFast = mm.models.filter((m) => m.available && (mm.fast_price || {})[m.id]);
+  const plan = mm.models.some((m) => m.plan), canFast = mm.models.filter((m) => m.available && !m.plan && (mm.fast_price || {})[m.id]);
   el.innerHTML = `<div class="card"><div class="form-grid">
       <label class="field"><span>Company (optional — read from the posting)</span><input id="txCo" value="${esc(d.company || "")}"></label>
       <label class="field"><span>Job title (optional)</span><input id="txTi" value="${esc(d.title || "")}"></label>
@@ -239,11 +239,12 @@ async function studioTailor(el) {
         <select id="txModel">${groups.map((g) => `<optgroup label="${esc(g)}">${mm.models.filter((m) => m.provider_label === g).map(opt).join("")}</optgroup>`).join("")}</select></label>
       <button class="primary" id="txGo" ${running ? "disabled" : ""}>${running ? "Working…" : "Tailor my resume"}</button>
       <span class="small muted" id="txState">${running ? "Writing in the background — you can leave this page. It shows in the corner when it's ready." : "Price is a typical estimate; the real cost is shown after."}</span></div>
+    ${plan ? `<p class="tiny muted">Using ChatGPT plan for OpenAI's models. <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener">Manage usage ↗</a></p>` : ""}
     ${canFast.length ? `<label class="check" style="margin-top:10px"><input type="checkbox" id="txFast" ${mm.fast ? "checked" : ""}> Write faster with ${esc(canFast.map((m) => m.label).join(", "))}</label>
     <p class="tiny muted">About 15 seconds instead of 25, at ${N(mm.fast_price[canFast[0].id])} times the price. Also used when the extension makes a resume while you wait. Resumes made in advance and comparisons keep the normal price.</p>` : ""}
     <details id="txCmp" style="margin-top:10px"><summary class="small"><b>Compare models</b> — tailor this job with several models at once and see them side by side</summary>
       <div class="mpick">${mm.models.map((m) => `<label class="${m.available ? "" : "off"}"><input type="checkbox" value="${m.id}" ${m.available ? "" : "disabled"}>
-        <span>${esc(m.label)} <span class="tiny muted">~${money(m.typical_cost)}${m.available ? "" : " · needs " + esc(m.provider_label) + " key"}</span></span></label>`).join("")}</div>
+        <span>${esc(m.label)} <span class="tiny muted">${m.plan ? "ChatGPT plan" : `~${money(m.typical_cost)}`}${m.available ? "" : " · needs " + esc(m.provider_label) + " key"}</span></span></label>`).join("")}</div>
       <div class="actionbar"><button id="txCmpGo">Compare selected</button><span class="small muted" id="txCmpState">Each model is a separate run and is charged separately. All of them run at the same time.</span></div></details></div>`;
   ["#txCo", "#txTi", "#txUrl", "#txJd"].forEach((s) => ($(s).oninput = () => studioDraft(true)));
   const job = () => ({ jd: $("#txJd").value, company: $("#txCo").value, title: $("#txTi").value, url: $("#txUrl").value, job_id: studioDraft().job_id || null });
@@ -304,7 +305,7 @@ function studioResult(el, r) {
   const ch = r.checks || {}, locked = r.status === "submitted";
   const badge = !ch.compiled ? `<span class="badge b-no">Not compiled</span>` : ch.pages === 1 ? `<span class="badge b-ok">1 page${ch.fill_pct ? ` · ${ch.fill_pct}% full` : ""}</span>` : `<span class="badge b-no">${ch.pages} pages</span>`;
   el.innerHTML = `<div class="card"><div class="page-head" style="margin:0"><div><h2 style="margin:0">${esc(r.title || "Resume")} — ${esc(r.company || "")}</h2>
-      <p class="small muted">${badge} ${locked ? `<span class="badge b-violet">Applied · locked</span>` : ""}${r.run ? ` · written by ${esc(r.run.model_label)} · ${money(r.run.cost)} · ${r.run.seconds}s` : ""}</p></div>
+      <p class="small muted">${badge} ${locked ? `<span class="badge b-violet">Applied · locked</span>` : ""}${r.run ? ` · written by ${esc(r.run.model_label)} · ${r.run.plan ? "ChatGPT plan" : money(r.run.cost)} · ${r.run.seconds}s` : ""}</p></div>
       <div class="actionbar" style="margin:0"><button id="rsNew">New job</button>
       ${r.pdf_doc_id ? `<a class="btn" href="/api/documents/${r.pdf_doc_id}/file?download=1"><button>Download PDF</button></a>` : ""}
       <a href="/api/documents/${r.tex_doc_id}/file?download=1"><button>Download .tex</button></a>
