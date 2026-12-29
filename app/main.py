@@ -40,6 +40,7 @@ from . import (
     ops,
     papers,
     reminders,
+    routes_bills,
     routes_extra,
     routes_mail,
     routes_network,
@@ -90,6 +91,7 @@ app.include_router(advance.router)
 app.include_router(observability.router)
 app.include_router(routes_mail.router)
 app.include_router(routes_network.router)
+app.include_router(routes_bills.router)
 
 
 @app.on_event("startup")

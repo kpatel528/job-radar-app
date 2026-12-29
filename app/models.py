@@ -462,6 +462,36 @@ class User(Base):
     recovery_hash: Mapped[str | None] = mapped_column(String, nullable=True)  # the code that sets a new password; works once
     reset_hash: Mapped[str | None] = mapped_column(String, nullable=True)  # a link the owner made for them; works once
     reset_until: Mapped[int | None] = mapped_column(Integer, nullable=True)  # unix time
+    share: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # the owner lets them use the owner's API keys (app/shared.py)
+    share_cap: Mapped[float] = mapped_column(Float, default=5.0, server_default="5")  # at most this many dollars a month
+    share_ok: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # what they accepted: {at, cap, most, jobs, price}
+
+
+class SharedUse(Base):
+    """One paid request an account made with the owner's key. It goes on that person's bill."""
+    __tablename__ = "shared_use"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, default=1)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    month: Mapped[str] = mapped_column(String)  # 2027-01, Toronto time
+    what: Mapped[str] = mapped_column(String)  # shared.LABELS
+    provider: Mapped[str] = mapped_column(String)
+    units: Mapped[int] = mapped_column(Integer, default=1)  # requests, or TheirStack credits
+    amount: Mapped[float] = mapped_column(Float)  # US dollars
+    __table_args__ = (Index("ix_shared_use_user_month", "user_id", "month"),)
+
+
+class Bill(Base):
+    """A finished month's total for one account. Never changes once made, except when the owner marks it paid."""
+    __tablename__ = "bills"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, default=1)
+    month: Mapped[str] = mapped_column(String)
+    lines: Mapped[list] = mapped_column(JSON, default=list)
+    cents: Mapped[int] = mapped_column(Integer)
+    closed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (UniqueConstraint("user_id", "month", name="uq_bills_user_month"),)
 
 
 # ---------------- indexes for the lists people open most ----------------

@@ -6,7 +6,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from app import db, finder
+from app import db, finder, network
 from app.models import Lead
 
 from .test_network import ai, client, contacts, lead, no_guessing, web  # noqa: F401
@@ -114,3 +114,63 @@ def test_reading_firecrawls_answer(monkeypatch):
     said.update(code=500, text="oops")
     with pytest.raises(ValueError, match="error 500"):
         finder._call("t", {})
+
+
+SITE_PEOPLE = {"state": "ok", "people": [{"name": "Mira Solberg", "kind": "person", "role": "CEO", "email": "", "source_url": "https://fernway.test/team"}], "desc": "Clinic software", "refuses": False}
+
+
+def test_suggests_people_in_positions_that_answer(monkeypatch, client, fire):
+    asked, say = fire
+    wrote = ai(monkeypatch)
+    monkeypatch.setattr(network.secrets, "get", lambda k: "fc-test" if k == "firecrawl_api_key" else None)
+    monkeypatch.setattr(network, "look_at", lambda name, *a: {**SITE_PEOPLE, "refuses": name == "Quill"})
+    a, b = lead(size="12"), lead("Oakline", site="https://oakline.test/", size="4,000")
+    lead("Quill", site="https://quill.test/")  # says no unsolicited messages: never suggested or paid for
+    say["people_company_search"]["results"] = [ROW, {**ROW, "name": "Ana Brook", "title": "Software Developer", "linkedin_url": ""}, {**ROW, "name": "Lee Marsh", "title": "Chief Executive Officer", "linkedin_url": ""}]
+
+    def call(tool, args):
+        asked.append((tool, args))
+        out = say[tool]
+        return {**out, "results": [{**r, "company_domain": args["filters"]["company_domains"][0]} for r in out["results"]]} if tool.endswith("search") else out
+    monkeypatch.setattr(finder, "_call", call)
+    assert client.post("/api/network/suggest", json={"mode": "near"}).json() == {"companies": 2, "credits": 2, "note": ""}
+    by = {x[1]["filters"]["company_domains"][0]: x[1] for x in asked}
+    assert set(by) == {"fernway.test", "oakline.test"} and by["fernway.test"]["max_credits"] == 18 and by["fernway.test"]["filters"]["locations"] == ["Canada"]
+    assert "Head of engineering" in by["fernway.test"]["filters"]["titles"] and "Campus recruiter" in by["oakline.test"]["filters"]["titles"]
+    got = client.get("/api/network/suggested").json()["companies"]
+    assert [[p["name"] for p in c["people"]] for c in got] == [["Joel Hart", "Ana Brook"]] * 2  # no CEO
+    assert not wrote and client.get("/api/network").json()["people"] == []
+    assert client.post("/api/network/suggest", json={"mode": "near"}).json()["companies"] == 0 and len(asked) == 2  # never paid for twice
+
+    one, two = ([p["id"] for p in c["people"]] for c in got)
+    assert "one person" in client.post("/api/network/choose", json={"ids": one, "mode": "near"}).json()["detail"]
+    assert client.get("/api/network").json()["people"] == []
+    assert client.post("/api/network/choose", json={"ids": [one[0], two[1]], "mode": "near"}).status_code == 200
+    assert wrote[0].count("\"id\": ") == 2 and not any(n in w for w in wrote for n in ("Joel", "Ana"))  # both in one request, no names
+    assert {p["name"] for p in client.get("/api/network").json()["people"]} == {"Joel Hart", "Ana Brook"} and client.get("/api/network/suggested").json()["companies"] == []
+    assert a != b and all(p["status"] == "new" for p in client.get("/api/network").json()["people"])  # nothing sent
+
+
+def test_a_company_search_includes_its_staff(monkeypatch, client, fire):
+    asked, say = fire
+    i = lead()
+    monkeypatch.setattr(network, "look_at", lambda *a: SITE_PEOPLE)
+    r = client.post("/api/network/search", json={"company": "Fernway"}).json()
+    assert [p["name"] for p in r["people"]] == ["Mira Solberg"] and not asked  # no key, no search
+    monkeypatch.setattr(network.secrets, "get", lambda k: "fc-test" if k == "firecrawl_api_key" else None)
+    r = client.post("/api/network/search", json={"company": "Fernway"}).json()
+    assert [p["name"] for p in r["people"]] == ["Joel Hart", "Mira Solberg"] and r["credits"] == 1 and r["people"][0]["linkedin"].endswith("/joel-hart-1")
+    assert client.post("/api/network/search", json={"company": "Fernway"}).json()["credits"] == 0 and len(asked) == 1
+    assert client.post(f"/api/network/leads/{i}/skip").status_code == 200 and client.post("/api/network/leads/999/skip").status_code == 404
+
+
+def test_a_failed_staff_search_keeps_the_website_people(monkeypatch, client):
+    lead()
+    monkeypatch.setattr(network, "look_at", lambda *a: SITE_PEOPLE)
+    monkeypatch.setattr(network.secrets, "get", lambda k: "fc-test" if k == "firecrawl_api_key" else None)
+
+    def call(*a):
+        raise ValueError("Your Firecrawl credits are used up.")
+    monkeypatch.setattr(finder, "_call", call)
+    r = client.post("/api/network/search", json={"company": "Fernway"}).json()
+    assert r["people"] and r["staff_note"] == "Your Firecrawl credits are used up."

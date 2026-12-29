@@ -38,7 +38,7 @@ class TheirStack(SourceAdapter):
         cfg = settings.get("theirstack", {})
         if not cfg.get("enabled", True):
             return []
-        limit = int(cfg.get(self.limit_key, self.limit_default))
+        limit = min(int(cfg.get(self.limit_key, self.limit_default)), settings.get("_max_credits", 1000))
         if limit <= 0:
             return []
         hours = int(settings.get("freshness", {}).get("max_age_hours") or 24)

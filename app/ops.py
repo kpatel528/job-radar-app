@@ -147,18 +147,22 @@ def delete_account() -> None:
     uid = tenancy.current()
     if uid == tenancy.OWNER:
         raise ValueError("The owner account can't be deleted here.")
+    from . import shared
+    shared.leaving()
     delete_everything("DELETE EVERYTHING")
-    from .models import Blob, SecretValue, User
+    from .models import Bill, Blob, SecretValue, SharedUse, User
     mine = tenancy.key("")  # "u<id>/", which starts every file and key of this account
     with db.engine.begin() as c:
         for col in (Blob.__table__.c.key, SecretValue.__table__.c.name):
             c.execute(col.table.delete().where(col.startswith(mine, autoescape=True)))
+        for m in (SharedUse, Bill):
+            c.execute(m.__table__.delete().where(m.__table__.c.user_id == uid))
         c.execute(User.__table__.delete().where(User.__table__.c.id == uid))
 
 
 def delete_everything(confirm: str) -> dict:
-    """Wipes the current user's jobs, pipeline, documents and content bank. Keeps the account, PROFILE.yaml, API keys
-    and exports. Other users' data is never touched."""
+    """Wipes the current user's jobs, pipeline, documents and content bank. Keeps the account, PROFILE.yaml, API keys,
+    exports and what it used on the owner's keys (that is still owed). Other users' data is never touched."""
     if confirm != "DELETE EVERYTHING":
         raise ValueError("Type DELETE EVERYTHING to confirm")
     db.ensure()
@@ -169,7 +173,7 @@ def delete_everything(confirm: str) -> dict:
         if sqlite:
             c.exec_driver_sql("PRAGMA foreign_keys=OFF")
         for t in reversed(Base.metadata.sorted_tables):
-            if "user_id" in t.c:
+            if "user_id" in t.c and t.name not in ("shared_use", "bills"):
                 c.execute(t.delete().where(t.c.user_id == uid))
         for (k,) in c.execute(select(Blob.key)).all():
             if _mine(k) and not k.split("/", 1)[-1] == "PROFILE.yaml":

@@ -135,11 +135,51 @@ class Choose(BaseModel):
 @router.post("/api/network/{cid}/choose")
 def choose(cid: int, body: Choose):
     try:
-        return network.choose(cid, body.mode)
+        return {"id": cid, **network.choose([cid], body.mode)}
     except NoResultFound as e:
         raise HTTPException(404) from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+
+class ChooseMany(Choose):
+    ids: list[int] = Field(min_length=1, max_length=network.SUGGEST)
+
+
+@router.post("/api/network/choose")
+def choose_many(body: ChooseMany):
+    try:
+        return network.choose(body.ids, body.mode)
+    except NoResultFound as e:
+        raise HTTPException(404) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+class Suggest(Task):
+    mode: str = Field(pattern="^(near|remote)$")
+
+
+@router.post("/api/network/suggest")
+def suggest(body: Suggest):
+    return tasks.run(body.task_id, "network", "Suggesting people", lambda: network.suggest(body.mode))
+
+
+@router.get("/api/network/suggested")
+def suggested():
+    return {"companies": network.suggested()}
+
+
+@router.post("/api/network/leads/{lead_id}/skip")
+def skip_company(lead_id: int):
+    """Not this company: it isn't suggested again."""
+    with db.session_scope() as s:
+        lead = s.execute(select(Lead).where(Lead.id == lead_id)).scalar_one_or_none()
+        if not lead:
+            raise HTTPException(404)
+        if lead.status == "new":
+            lead.status, lead.note = "skipped", "Skipped by you"
+    return {"ok": True}
 
 
 @router.post("/api/network/companies")

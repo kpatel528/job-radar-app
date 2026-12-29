@@ -136,6 +136,11 @@ def tick(now: datetime | None = None, run_searches: bool = True) -> dict:
                 out[str(uid)] = _tick_one(now, run_searches)
             except Exception as e:  # noqa: BLE001
                 out[str(uid)] = {"error": str(e)[:200]}
+    from . import shared
+    try:
+        shared.close_months(now)  # last month's bills, for people who use the owner's keys
+    except Exception as e:  # noqa: BLE001
+        out[str(tenancy.OWNER)]["bills"] = {"error": type(e).__name__}
     for uid in uids if run_searches else []:
         with tenancy.acting_as(uid):
             try:

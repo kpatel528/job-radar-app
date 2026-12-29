@@ -825,6 +825,11 @@ def yours(w: dict) -> bool:
 _ORDER = {"person": 0, "inbox": 1}
 
 
+def _taken(s) -> set:
+    """Websites of the companies already on your list, written to, or that said no."""
+    return {domain(w) for w in s.execute(select(Lead.website).where(Lead.status.in_(("picked", "no")), Lead.website.is_not(None))).scalars()} | {k for k in written_to(s) if isinstance(k, str)}
+
+
 def prepare(want: dict[str, int] | None = None, now: datetime | None = None) -> dict:
     """Choose today's people: look at the best companies not seen yet, keep who is found, and write a draft for each."""
     now = now or utcnow()
@@ -834,7 +839,7 @@ def prepare(want: dict[str, int] | None = None, now: datetime | None = None) -> 
         room = MAX_PER_DAY - used_today(s, now)
         plan = {}
         # one person per company: none where someone is on your list already, or was written to, under any name
-        taken = {domain(w) for w in s.execute(select(Lead.website).where(Lead.status.in_(("picked", "no")), Lead.website.is_not(None))).scalars()} | {k for k in written_to(s) if isinstance(k, str)}
+        taken = _taken(s)
         for mode, n in want.items():
             n = min(n, room)
             room -= n
@@ -1043,7 +1048,7 @@ def write_messages(ids: list[int]) -> float:
         answer, cost = {}, 0.0
         if library:
             try:
-                budget.check(s, settings, "ai", est)
+                budget.check(s, settings, "ai", est, provider=ai_models.split(model)[0])
                 s.commit()  # hand the connection back while the AI writes
                 provider, short = ai_models.split(model)
                 for _ in range(2):  # a draft that broke a rule is asked for once more, with the reason
@@ -1051,7 +1056,7 @@ def write_messages(ids: list[int]) -> float:
                     spent = ai_models.cost(model, tin, tout)
                     cost += spent
                     s.add(LLMCall(provider=provider, model=short, task="network", tokens_in=tin, tokens_out=tout, est_cost=est, cost=spent, status="ok"))
-                    budget.record(s, "ai", spent, f"network:{short}")
+                    budget.record(s, "ai", spent, f"network:{short}", provider)
                     s.commit()
                     for m in data.get("messages") or []:
                         if m["id"] in given and (m["id"] not in answer or not problems(m, library, given[m["id"]], gaps)):  # a second try never replaces a sound draft with a broken one
@@ -1278,7 +1283,18 @@ def add_person(linkedin: str, name: str, company: str, mode: str, email: str = "
 
 
 # ---------------- one company you name: who is there, and who is likely to answer ----------------
+# The positions most likely to answer a student. In a small company the person leading the work hires; in a big one that is a
+# manager inside a team, and student hiring has its own recruiters. Never the CEO.
 TITLES = ("Engineering manager", "Software team lead", "Data team lead", "Senior software developer", "Campus recruiter")
+_SMALL = ("Software team lead", "Engineering manager", "Senior software developer", "Head of engineering", "Data team lead")
+_BIG = ("Software engineering manager", "Data engineering manager", "Software team lead", "Campus recruiter", "University recruiter")
+_ANSWER = ("poster", "lead", "engineer", "recruiter")  # the readers worth suggesting first
+SUGGEST = 5  # companies per press
+
+
+def best_titles(size: str | None) -> tuple:
+    n = people_low(size)
+    return TITLES if n is None else _SMALL if n < 50 else _BIG if n >= 500 else TITLES
 _PARKED = re.compile(r"domain (?:name )?(?:is |may be )?(?:for sale|available)|buy this domain|parked|hugedomains|afternic|sedo\b|under construction", re.I)
 
 
@@ -1370,20 +1386,91 @@ def search_company(company: str, site: str = "", mode: str = "near") -> dict:
             _learn(lead, seen)
             lead.refuses = bool(seen["refuses"])
             _keep(s, lead, seen["people"], mode)
-        return {**options(s, lead), "state": seen["state"], "guessed": bool(site and not typed and not known)}
+        out, lid = options(s, lead), lead.id
+    staff = {"credits": 0, "note": ""}
+    if site and not out["wrote"] and _good(out) < 3:
+        staff = _staff(lid)
+        if staff["asked"]:
+            with db.session_scope() as s:
+                out = options(s, s.get(Lead, lid))
+    return {**out, "state": seen["state"], "guessed": bool(site and not typed and not known), "credits": staff["credits"], "staff_note": staff["note"]}
 
 
-def options(s, lead: Lead) -> dict:
+def _good(o: dict) -> int:
+    return sum(p["reader"] in _ANSWER for p in o["people"])
+
+
+def _staff(lead_id: int) -> dict:
+    """Search the company's staff for the best positions, when there is a Firecrawl key. A problem there never loses what their website gave."""
+    from . import finder
+    if not secrets.get("firecrawl_api_key"):
+        return {"asked": False, "credits": 0, "note": ""}
+    try:
+        return {"asked": True, "credits": finder.at_company(lead_id), "note": ""}
+    except ValueError as e:
+        return {"asked": False, "credits": 0, "note": str(e)}
+
+
+def suggest(mode: str) -> dict:
+    """The best few companies you haven't seen, with people in the positions likely to answer. Nobody is listed or written to until you choose."""
+    with db.session_scope() as s:
+        taken = _taken(s)
+        rows = s.execute(select(Lead).where(Lead.mode == mode, Lead.status == "new", Lead.website.is_not(None), Lead.refuses.is_(False), func.coalesce(Lead.note, "") != SUGGESTED)
+                         .order_by(Lead.score.desc(), Lead.id).limit(60 + len(taken))).scalars().all()
+        batch = [(l.id, l.name, l.website, bool(l.checked_at)) for l in rows if domain(l.website) not in taken][:SUGGEST * 3]
+    todo = [b for b in batch if not b[3]]
+    with tenancy.Pool(8) as ex:
+        seen = dict(zip([b[0] for b in todo], ex.map(lambda b: _safe_look(b[1], b[2], mode, True), todo), strict=True))
+    key = bool(secrets.get("firecrawl_api_key"))
+    with db.session_scope() as s:
+        found, homes = [], set()
+        for i, _, w, _ in batch:
+            lead, r = s.get(Lead, i), seen.get(i)
+            if r:
+                lead.checked_at = utcnow()
+                if r["state"] != "ok":
+                    lead.status, lead.note = "skipped", "Website doesn't answer" if r["state"] == "gone" else "Website doesn't allow automatic reading"
+                    continue
+                _learn(lead, r)
+                lead.refuses = bool(r["refuses"])
+                _keep(s, lead, r["people"], mode)
+            if not lead.refuses and domain(w) not in homes:  # one company can be listed under two names
+                homes.add(domain(w))
+                found.append((i, _good(options(s, lead, {}))))
+        if not key:  # only their websites to go by: the ones that name someone useful first
+            found.sort(key=lambda f: not f[1])
+        found = found[:SUGGEST]
+        for i, _ in found:
+            s.get(Lead, i).note = SUGGESTED
+    with tenancy.Pool(SUGGEST) as ex:
+        asked = list(ex.map(_staff, [i for i, n in found if n < 2]))
+    return {"companies": len(found), "credits": sum(a["credits"] for a in asked), "note": next((a["note"] for a in asked if a["note"]), "")}
+
+
+SUGGESTED = "Suggested"
+
+
+def suggested() -> list[dict]:
+    """Suggested companies you haven't decided on, each with up to four people worth writing to."""
+    with db.session_scope() as s:
+        leads = s.execute(select(Lead).where(Lead.status == "new", Lead.note == SUGGESTED, Lead.refuses.is_(False)).order_by(Lead.score.desc(), Lead.id).limit(20)).scalars().all()
+        done = written_to(s) if leads else {}
+        out = [options(s, l, done) for l in leads if not wrote(done, l)]
+    return [{**o, "people": [p for p in o["people"] if p["kind"] == "person" and p["name"] and p["reader"] in (*_ANSWER, "senior") and p["status"] == "new"][:4]} for o in out]
+
+
+def options(s, lead: Lead, done: dict | None = None) -> dict:
     """The people known at one company, the likeliest to answer first, and LinkedIn searches for you to open."""
-    people, before = [], wrote(written_to(s), lead)
+    people, before = [], wrote(written_to(s) if done is None else done, lead)
     for c in s.execute(select(Contact).where(Contact.lead_id == lead.id, Contact.kind != "search").order_by(Contact.id)).scalars():
         w, k = who(c), reader(c.role, c.kind, c.source_url)
         label, why = READERS.get(k, ("Other work", "Works in another part of the company."))
         people.append({"id": c.id, "name": w["name"], "role": c.role or "", "kind": c.kind, "email": "" if lead.refuses else w["email"], "source_url": c.source_url, "reader": k, "label": label, "why": why, "via": w.get("via") or "",
+                       "place": w.get("place") or "", "none": bool(w.get("none")), "linkedin": "https://www.linkedin.com/in/" + quote(w["linkedin"], safe="") if w.get("linkedin") else "",
                        "rank": _seniority(c.role or "", lead.mode, c.kind, c.source_url), "status": c.status, "listed": bool(c.picked_on) and c.status != "skipped" and (not before or yours(w))})
     people.sort(key=lambda p: (p["rank"], not p["email"], p["name"]))
     return {"id": lead.id, "name": lead.name, "website": lead.website, "linkedin": company_link(lead), "linkedin_page": bool(lead.linkedin), "town": lead.town, "mode": lead.mode, "about": (lead.what or "").split("\n")[0][:240], "hiring": lead.hiring, "refuses": lead.refuses, "wrote": before,
-            "people": people, "titles": [{"title": t, "url": search_link(lead.name, t, lead.mode)} for t in TITLES]}
+            "people": people, "titles": [{"title": t, "url": search_link(lead.name, t, lead.mode)} for t in best_titles(lead.size)]}
 
 
 def ask_hunter(lead_id: int) -> dict:
@@ -1401,21 +1488,27 @@ def ask_hunter(lead_id: int) -> dict:
         return {"new": _keep(s, lead, people, lead.mode), **options(s, lead), "state": "ok"}
 
 
-def choose(contact_id: int, mode: str, now: datetime | None = None) -> dict:
-    """You picked this person: they go on today's list with a letter for their role."""
+def choose(ids: list[int], mode: str, now: datetime | None = None) -> dict:
+    """You picked these people: they go on today's list, each with a letter for their role. One AI request writes them all."""
     now = now or utcnow()
     day = now.astimezone(TZ).date().isoformat()
+    write, homes = [], set()
     with db.session_scope() as s:
-        c = s.execute(select(Contact).where(Contact.id == contact_id)).scalar_one()
-        lead = s.execute(select(Lead).where(Lead.id == c.lead_id)).scalar_one()
-        if lead.status == "no":
-            raise ValueError(f"Someone at {lead.name} said no, so that company stays off your list.")
-        if c.status not in ("new", "skipped"):
-            raise ValueError("This person is already under Contacted.")
-        write = not c.message or c.mode != mode or bool(c.message.get("plain"))
-        c.mode, c.status, c.picked_on, lead.status = mode, "new", day, "picked"
-        c.who_enc = secrets.encrypt(json.dumps({**who(c), "own": True}))
-    return {"id": contact_id, "mode": mode, "cost": write_messages([contact_id]) if write else 0.0}
+        for i in dict.fromkeys(ids):
+            c = s.execute(select(Contact).where(Contact.id == i)).scalar_one()
+            lead = s.execute(select(Lead).where(Lead.id == c.lead_id)).scalar_one()
+            if lead.status == "no":
+                raise ValueError(f"Someone at {lead.name} said no, so that company stays off your list.")
+            if c.status not in ("new", "skipped"):
+                raise ValueError("This person is already under Contacted.")
+            if lead.id in homes:
+                raise ValueError(f"Choose one person at {lead.name}. Two letters to one company look like a mailing list.")
+            homes.add(lead.id)
+            if not c.message or c.mode != mode or bool(c.message.get("plain")):
+                write.append(i)
+            c.mode, c.status, c.picked_on, lead.status = mode, "new", day, "picked"
+            c.who_enc = secrets.encrypt(json.dumps({**who(c), "own": True}))
+    return {"ids": list(dict.fromkeys(ids)), "mode": mode, "cost": write_messages(write)}
 
 
 # ---------------- every morning ----------------

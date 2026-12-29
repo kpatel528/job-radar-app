@@ -123,6 +123,25 @@ def search(company: str, position: str, city: str, seniority: str, limit: int, m
         filters["locations"] = [city]
     if seniority:
         filters["seniority"] = [seniority]
+    return _find(filters, limit, mode, home, cursor)
+
+
+def at_company(lead_id: int, limit: int = 4) -> int:
+    """People at one company in the positions most likely to answer. Returns the credits used: none when it was searched before."""
+    with db.session_scope() as s:
+        lead = s.get(Lead, lead_id)
+        if lead.refuses or lead.status == "no" or not lead.website:
+            return 0
+        if any(network.who(c).get("finder") for c in s.execute(select(Contact).where(Contact.lead_id == lead_id)).scalars()):
+            return 0
+        filters, mode = {"company_domains": [network.domain(lead.website)], "titles": list(network.best_titles(lead.size))}, lead.mode
+    if mode == "remote":
+        return _find(filters, limit, mode, lead_id)["credits"]
+    r = _find({**filters, "locations": ["Canada"]}, limit, mode, lead_id)  # someone here first
+    return r["credits"] + (0 if r["people"] else _find(filters, limit, mode, lead_id)["credits"])
+
+
+def _find(filters: dict, limit: int, mode: str, home: int | None, cursor: str = "") -> dict:
     r = _call("people_company_search", {"entity": "person", "filters": filters, "limit": limit, "max_credits": search_cap(limit), "objective": "Find professional contacts for a job search",
                                         **({"cursor": cursor} if cursor else {})})
     ids: list[int] = []

@@ -28,7 +28,7 @@ def generate(s, settings, system: str, user: str, schema: dict, task: str, provi
     if not key:
         raise WriterUnavailable(f"{KEY_NAME[provider]} not set")
     est = budget.estimate(model, len(system + user) // 3 + 300, max_tokens)
-    budget.check(s, settings, "ai", est, confirmed=confirmed)
+    budget.check(s, settings, "ai", est, confirmed=confirmed, provider=provider)
     try:
         if provider == "anthropic":
             data, tin, tout = _anthropic(key, model, system, user, schema, max_tokens)
@@ -41,7 +41,7 @@ def generate(s, settings, system: str, user: str, schema: dict, task: str, provi
         raise WriterUnavailable(f"{provider} call failed: {str(e)[:200]}") from e
     cost = budget.estimate(model, tin, tout)
     s.add(LLMCall(provider=provider, model=model, task=task, tokens_in=tin, tokens_out=tout, est_cost=est, cost=cost))
-    budget.record(s, "ai", cost, f"{task}:{model}")
+    budget.record(s, "ai", cost, f"{task}:{model}", provider)
     return data
 
 

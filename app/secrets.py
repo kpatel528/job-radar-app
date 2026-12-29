@@ -82,11 +82,23 @@ def _env_value(name: str) -> str | None:
 
 
 def get(name: str) -> str | None:
+    """This account's own key, else the owner's when the owner shares it with them and they agreed to pay (app/shared.py)."""
+    v = own(name)
+    if v:
+        return v
+    from . import shared, tenancy
+    if shared.lends(name):
+        with tenancy.acting_as(tenancy.OWNER):
+            return own(name)
+    return None
+
+
+def own(name: str) -> str | None:
     if name == "data_encryption_key" and _db_mode():
         return runtime.master_key()
     from . import tenancy
     owner = tenancy.is_owner()
-    v = _env_value(name) if owner else None  # server keys belong to the owner; never spent for other accounts
+    v = _env_value(name) if owner else None  # server keys belong to the owner
     if v:
         return v
     if _db_mode():
@@ -153,6 +165,18 @@ def delete(name: str) -> None:
 
 
 def status() -> dict[str, bool]:
+    """Which keys work for this account: its own, and the owner's if they are shared with it."""
+    from . import shared, tenancy
+    have = own_status()
+    lent = [k for k in shared.SERVICE if not have[k] and shared.lends(k)]
+    if lent:
+        with tenancy.acting_as(tenancy.OWNER):
+            theirs = own_status()
+        have |= {k: theirs[k] for k in lent}
+    return have
+
+
+def own_status() -> dict[str, bool]:
     """Which keys are set. One query for all of them (and no decrypting) instead of one round-trip per key."""
     from . import tenancy
     have = {k for k in KNOWN if tenancy.is_owner() and _env_value(k)}
@@ -170,7 +194,7 @@ def status() -> dict[str, bool]:
         except Exception:  # noqa: BLE001, S110 - database not ready: report keys as missing
             pass
         return {k: k in have for k in KNOWN}
-    return {k: k in have or bool(get(k)) for k in KNOWN}
+    return {k: k in have or bool(own(k)) for k in KNOWN}
 
 
 def where() -> str:

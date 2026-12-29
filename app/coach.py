@@ -101,7 +101,7 @@ def _ai(s, settings: dict, model_id: str, task: str, system: str, library: str, 
     provider, model = ai_models.split(model_id)
     pi, po = ai_models.price(model_id)
     est = ((len(system) + len(library) + len(user)) // 3) / 1e6 * pi + out_est / 1e6 * po
-    budget.check(s, settings, "ai", est, confirmed=True)
+    budget.check(s, settings, "ai", est, confirmed=True, provider=provider)
     s.commit()  # free the DB connection while the AI works
     try:
         data, tin, tout, secs = ai_models.call(model_id, system, library, user, schema, max_tokens=8000)
@@ -111,7 +111,7 @@ def _ai(s, settings: dict, model_id: str, task: str, system: str, library: str, 
         raise ValueError(str(e)) from e
     cost = ai_models.cost(model_id, tin, tout)
     s.add(LLMCall(provider=provider, model=model, task=task, tokens_in=tin, tokens_out=tout, est_cost=est, cost=cost, status="ok"))
-    budget.record(s, "ai", cost, f"{task}:{model}")
+    budget.record(s, "ai", cost, f"{task}:{model}", provider)
     return data, {"model": model_id, "model_label": ai_models.BY_ID[model_id]["label"], "cost": round(cost, 5), "seconds": round(secs, 1)}
 
 

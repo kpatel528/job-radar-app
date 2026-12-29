@@ -239,6 +239,7 @@ def test_a_refused_password_is_explained_and_never_repeated(monkeypatch):
     from app.main import app
     keys = {"gmail_address": "me@gmail.example", "gmail_app_password": "wrong"}
     monkeypatch.setattr(mail.secrets, "get", keys.get)
+    monkeypatch.setattr(mail.secrets, "own", keys.get)  # the Test button looks only at the account's own key
     monkeypatch.setattr(mail.imaplib, "IMAP4_SSL", Box)
     seven = datetime(2026, 12, 25, 12, 5, tzinfo=timezone.utc)
     assert cron.emails_due(seven)["status"] == "error"

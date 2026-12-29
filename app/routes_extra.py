@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from . import bank as B
-from . import cron, db, discord_bot, runtime, secrets, security, tenancy
+from . import cron, db, discord_bot, runtime, secrets, security, shared, tenancy
 from .models import AuditLog, User
 from .settings_store import get_settings, update_settings
 
@@ -287,7 +287,9 @@ def me():
         return {"id": uid, "email": None, "owner": True, "cloud": runtime.CLOUD, "sign_in": runtime.login_required()}
     with db.session_scope() as s:
         u = s.get(User, uid)
-        return {"id": uid, "email": u.email if u else None, "recovery": bool(u and u.recovery_hash), "owner": False, "cloud": runtime.CLOUD, "sign_in": True}
+        st = shared.state()
+        return {"id": uid, "email": u.email if u else None, "recovery": bool(u and u.recovery_hash), "owner": False, "cloud": runtime.CLOUD, "sign_in": True,
+                "share": {k: st[k] for k in ("on", "active", "current", "late", "owes")}}
 
 
 @router.post("/api/logout")
@@ -442,9 +444,9 @@ ESSENTIAL_KEYS = ("anthropic_api_key", "theirstack_api_key", "discord_webhook", 
 
 @router.get("/api/secrets")
 def list_secrets():
-    st = secrets.status()
+    st, works = secrets.own_status(), secrets.status()
     names = list(secrets.CATALOG) if tenancy.is_owner() else list(ESSENTIAL_KEYS)
-    return {"where": secrets.where(), "keys": [{"name": k, **secrets.CATALOG[k], "set": st[k]} for k in names]}
+    return {"where": secrets.where(), "keys": [{"name": k, **secrets.CATALOG[k], "set": st[k], "shared": works[k] and not st[k]} for k in names]}
 
 
 class SecretIn(BaseModel):
@@ -482,7 +484,7 @@ def delete_secret(name: str):
 @router.post("/api/secrets/{name}/test")
 def test_secret(name: str):
     """Free checks only (list models / who-am-I). Never spends budget."""
-    v = secrets.get(name)
+    v = secrets.own(name)  # never the site owner's
     if not v:
         raise HTTPException(400, "Not set")
     if name.startswith("gmail_"):

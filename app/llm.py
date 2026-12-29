@@ -64,7 +64,7 @@ def _call(s, settings, model: str, system: str, user: str, schema: dict, task: s
     import anthropic
 
     est = budget.estimate(model, len(system + user) // 3 + 200, max_tokens)
-    budget.check(s, settings, "ai", est)  # scheduled tasks: raise -> caller skips
+    budget.check(s, settings, "ai", est, provider="anthropic")  # scheduled tasks: raise -> caller skips
     client = anthropic.Anthropic(api_key=secrets.get("anthropic_api_key"), max_retries=2, timeout=90)
     try:
         resp = client.messages.create(
@@ -83,7 +83,7 @@ def _call(s, settings, model: str, system: str, user: str, schema: dict, task: s
     tin = (u.input_tokens or 0) + (getattr(u, "cache_creation_input_tokens", 0) or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0)
     cost = budget.estimate(model, tin, u.output_tokens or 0)
     s.add(LLMCall(provider="anthropic", model=model, task=task, tokens_in=tin, tokens_out=u.output_tokens or 0, est_cost=est, cost=cost))
-    budget.record(s, "ai", cost, f"{task}:{model}")
+    budget.record(s, "ai", cost, f"{task}:{model}", "anthropic")
     text = next((b.text for b in resp.content if b.type == "text"), "{}")
     try:
         return json.loads(text)

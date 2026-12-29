@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, select
 
+from . import shared
 from .config import TZ
 from .models import BudgetEntry
 
@@ -42,7 +43,8 @@ def spent(s) -> dict:
     return dict(zip(("month_total", "month_ai", "month_data", "today"), (float(v or 0) for v in row), strict=True))
 
 
-def check(s, settings: dict, category: str, est: float, confirmed: bool = False) -> None:
+def check(s, settings: dict, category: str, est: float, confirmed: bool = False, provider: str | None = None) -> None:
+    shared.check(s, provider, est)  # on the owner's key: also the monthly limit the owner set for this person
     b = settings["budget"]
     sp = spent(s)
     if est > b["confirm_single_request_over"] and not confirmed:
@@ -57,9 +59,11 @@ def check(s, settings: dict, category: str, est: float, confirmed: bool = False)
         raise BudgetExceeded("Daily cap reached")
 
 
-def record(s, category: str, amount: float, note: str) -> None:
+def record(s, category: str, amount: float, note: str, provider: str | None = None) -> None:
+    """`note` starts with the task, then a colon. `provider`: whose key was used, so a shared one goes on the person's bill."""
     if amount > 0:
         s.add(BudgetEntry(category=category, amount=amount, note=note))
+        shared.record(s, provider, note.split(":")[0], 1, amount)
 
 
 def status(s, settings: dict) -> dict:

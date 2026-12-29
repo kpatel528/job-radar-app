@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from rapidfuzz import fuzz
 from sqlalchemy import select
 
-from . import budget, llm, notify, prefs, scoring, tenancy
+from . import budget, llm, notify, prefs, scoring, shared, tenancy
 from .config import TZ, load_profile
 from .db import session_scope
 from .geo import blocked, us_only
@@ -239,9 +239,15 @@ def _run(kind, adapters, now, use_ai) -> dict:
             last = _as_utc(src.last_success_at)
             overlap = timedelta(hours=settings["freshness"]["overlap_hours"])
             since = (now - timedelta(hours=settings["freshness"]["first_run_hours"])) if is_baseline or last is None else (last - overlap)
+            most = shared.credits(s, now) if ad.kind == "theirstack" else None  # on the owner's key: what is left for today
+            if most == 0:  # not counted as a visit, so the next search still looks back to the last real one
+                stats["sources"][ad.key] = {"status": "success", "seen": 0, "new": 0, "note": "Today's share of your job search credits is used. It continues tomorrow."}
+                continue
             sr = SourceRun(run_id=run_id, source_key=ad.key, started_at=now)
             s.add(sr)
             s.flush()
+            if most:  # half now: there are two TheirStack searches, twice a day
+                settings = {**settings, "_max_credits": (most + 1) // 2}
             if ad.kind == "theirstack":  # paid per job returned: don't buy the ones already stored
                 known = s.execute(select(JobSource.source_job_id).where(
                     JobSource.source_key.like("theirstack:%"), JobSource.seen_at >= now - timedelta(days=4))).scalars().all()
@@ -255,6 +261,10 @@ def _run(kind, adapters, now, use_ai) -> dict:
                 notify.queue(s, settings, "system", f"srcfail:{ad.key}:{now.date()}:{now.hour}",
                              f"⚠️ Source **{ad.key}** failed: {str(e)[:300]}", ping=True)
                 continue
+            if ad.kind == "theirstack" and raws:  # every job returned was paid for, also those left out below
+                budget.record(s, "data", 0.0, f"theirstack {len(raws)} credits")
+                shared.record_jobs(s, len(raws))
+                s.commit()  # kept even if storing the jobs fails
             new = 0
             seen_keys = set()
             max_age = int(settings["freshness"].get("max_age_hours") or 24)
@@ -279,8 +289,6 @@ def _run(kind, adapters, now, use_ai) -> dict:
                     s.flush()
                     apply_score(job, profile, settings)
                 new += int(created)
-            if ad.kind == "theirstack" and raws:
-                budget.record(s, "data", 0.0, f"theirstack {len(raws)} credits")
             ad.stored(s)
             sr.status, sr.items_seen, sr.items_new, sr.finished_at = "success", len(raws), new, datetime.now(timezone.utc)
             if src.baseline_taken_at is None:

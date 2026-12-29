@@ -129,6 +129,8 @@ def _http_error(provider: str, r: httpx.Response) -> ModelError:
         msg = None
     if provider == "openrouter" and r.status_code == 402:
         return ModelError("Your OpenRouter balance is too low for this model. Add credits at openrouter.ai/settings/credits.")
+    if r.status_code == 401:  # the provider's own message can quote part of the key, which may be the site owner's
+        return ModelError(f"{PROVIDER_LABEL[provider]} didn't accept the API key.")
     if r.status_code in (429, 503, 529):
         return ModelError(f"{PROVIDER_LABEL[provider]} is busy right now (error {r.status_code}). Try again in a minute or pick another model.")
     return ModelError(f"{PROVIDER_LABEL[provider]} error {r.status_code}: {str(msg or r.text)[:200]}")
