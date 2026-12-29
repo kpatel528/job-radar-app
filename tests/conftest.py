@@ -23,6 +23,7 @@ def fresh_db(tmp_path, monkeypatch):
     # never touch the real Keychain, content bank, documents or network in tests
     monkeypatch.setattr("app.secrets.get", lambda name: None)
     monkeypatch.setattr("app.secrets._fernet", lambda: Fernet(_KEY))
+    monkeypatch.setenv("JR_CHATGPT_DIR", str(tmp_path / "chatgpt"))  # never your real ChatGPT sign-in: tests would use your plan
     import app.bank as B
     import app.documents as D
     import app.ops as O

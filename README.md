@@ -51,15 +51,16 @@ pdfLaTeX on the Mac show up on the website. `./run.sh --live` does this, reading
 from `.env.cloud`. Only this Mac can open it, and it runs no searches, sheets or emails: the website keeps doing those.
 
 ## Your ChatGPT plan
-Resumes and cover letters can use the usage included in your ChatGPT plan instead of a paid API key, through OpenAI's
+Job Radar's AI can use what's included in your ChatGPT plan instead of paid API keys, through OpenAI's
 [Sign in with ChatGPT](https://developers.openai.com/siwc). OpenAI allows this for open-source apps on your own computer, so it works in
 the Job Radar on your Mac and not on the hosted site.
 1. Run `./run.sh --live` and open http://127.0.0.1:8765.
 2. Settings → ChatGPT plan → **Continue with ChatGPT**, and allow it on OpenAI's page.
 3. In the extension's My details, change the Job Radar address to `http://127.0.0.1:8765`. The key stays the same.
 
-`scripts/install_login_item.sh --live` starts it every time you log in. While the Mac is on, it makes the waiting resumes at 12 minutes
-past each hour. When the Mac is off or you reach your limit, work waits. It moves to your API key only if you tick that box. The sign-in
+`scripts/install_login_item.sh --live` starts it every time you log in. While the Mac is on, at 12 minutes past each hour
+it matches the new jobs (GPT-6 Luna) and makes the waiting resumes (your chosen OpenAI model). When the Mac is off or you reach your
+limit, work waits. Your paid AI keys can't be used at all unless you tick that box. The sign-in
 is kept in `~/.config/job-radar/chatgpt.json`, readable by you only.
 
 ## API keys: Settings → API keys

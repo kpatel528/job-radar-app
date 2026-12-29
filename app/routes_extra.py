@@ -484,7 +484,7 @@ def delete_secret(name: str):
 @router.post("/api/secrets/{name}/test")
 def test_secret(name: str):
     """Free checks only (list models / who-am-I). Never spends budget."""
-    v = secrets.own(name)  # never the site owner's
+    v = secrets.stored(name)  # never the site owner's
     if not v:
         raise HTTPException(400, "Not set")
     if name.startswith("gmail_"):

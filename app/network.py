@@ -24,7 +24,7 @@ from urllib.parse import quote, quote_plus, unquote, urljoin, urlsplit
 import httpx
 from sqlalchemy import func, select
 
-from . import ai_models, budget, db, geo, secrets, tenancy
+from . import ai_models, budget, chatgpt, db, geo, secrets, tenancy
 from . import bank as B
 from .config import TZ
 from .facts import _gaps_mentioned
@@ -1517,7 +1517,8 @@ def morning(now: datetime | None = None) -> dict | None:
     from .cron import _marks
     now = now or utcnow()
     local = now.astimezone(TZ)
-    if not 7 <= local.hour < 12:
+    waits = chatgpt.keys_off()  # the drafts need your ChatGPT plan: your Mac makes them, whenever it is on that day
+    if not 7 <= local.hour < (22 if waits else 12) or (waits and not chatgpt.covers()):
         return None
     day = local.date().isoformat()
     with db.session_scope() as s:

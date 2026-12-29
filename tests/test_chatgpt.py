@@ -12,9 +12,10 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
 
-from app import advance, ai_models, budget, chatgpt, cron, db, quick_tailor, routes_studio, runtime, tenancy, writer
+from app import advance, ai_models, budget, chatgpt, cron, db, llm, network, pipeline, quick_tailor, routes_studio, runtime, secrets, tenancy, writer
 from app.main import app
 from app.settings_store import get_settings, update_settings
+from tests.conftest import ORIG_SECRETS_GET
 
 SOL = "openai:gpt-6.2-sol"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -237,7 +238,10 @@ def test_the_live_site_leaves_resumes_and_letters_to_the_mac(ai, monkeypatch):
         with pytest.raises(chatgpt.PlanLimit, match="on your Mac"):
             writer.generate(s, st, "s", "u", {}, "cover_letter")
         monkeypatch.setattr(writer, "_anthropic", lambda *a: ({}, 1, 1))
-        assert writer.generate(s, st, "s", "u", {}, "star_bank") == {}  # other help on the site still works with the key
+        with pytest.raises(chatgpt.PlanLimit, match="on your Mac"):
+            writer.generate(s, st, "s", "u", {}, "star_bank")
+        update_settings(s, {"chatgpt": {"fallback": True}})
+        assert writer.generate(s, get_settings(s), "s", "u", {}, "star_bank") == {}  # you allowed the keys
     with tenancy.acting_as(2):
         assert chatgpt.refuses() is None and not chatgpt.covers()  # other people's accounts are not touched
 
@@ -249,6 +253,65 @@ def test_letters_use_the_resume_model_on_the_plan(ai):
         assert writer.generate(s, get_settings(s), "s", "u", {}, "cover_letter")["paragraphs"] == ["Hi"]
         assert budget.spent(s)["month_total"] == 0
     assert ai.asked[0][1]["model"] == "gpt-6.2-sol"
+
+
+# ---------------- only the plan ----------------
+@pytest.mark.parametrize("cloud", [True, False])
+def test_no_paid_ai_key_can_be_read_until_you_allow_it(ai, monkeypatch, cloud):
+    monkeypatch.setattr("app.secrets.get", ORIG_SECRETS_GET)
+    monkeypatch.setattr(runtime, "CLOUD", cloud)
+    for n in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "THEIRSTACK_API_KEY"):
+        monkeypatch.setenv(n, "k")
+    names = ("anthropic_api_key", "openai_api_key", "gemini_api_key", "openrouter_api_key")
+    assert all(secrets.get(n) == "k" for n in names) and llm.available()
+    settings(on=True)
+    assert not any(secrets.get(n) for n in names) and not llm.available()
+    assert secrets.get("theirstack_api_key") == "k"  # not AI
+    assert secrets.stored("openai_api_key") == "k" and secrets.own_status()["openai_api_key"]  # still saved, and shown as saved
+    with pytest.raises(ai_models.ModelError, match="only your ChatGPT plan"):
+        ai_models.call("anthropic:claude-opus-5-5", "s", "l", "u", {})
+    settings(fallback=True)
+    assert all(secrets.get(n) == "k" for n in names)
+
+
+def test_waiting_jobs_are_matched_with_the_light_model(ai, monkeypatch):
+    from app.models import Job
+    from tests.test_autopilot import _job
+    now = datetime.now(timezone.utc)
+    jid = _job("Software Intern", "https://x.example/1", description="Build data pipelines in Python. " * 60, first_seen_at=now)
+    with db.session_scope() as s:
+        j = s.get(Job, jid)
+        j.track, j.eligibility, j.top_pick_run_id = "A", "yes", 7
+    assert pipeline.match_waiting(now) == {"read": 0, "explained": 0}  # not signed in, no key: nothing happens
+    sign_in(ai)
+    settings(on=True)
+    got = dict.fromkeys(llm.EXTRACT_SCHEMA["required"]) | {"skills_required": ["python"], "skills_preferred": [], "graduation_years": [], "remote_scope": "none", "employment_type": "internship"}
+    ai.answers = [failed("invalid_json_schema"), stream(json.dumps({"why_it_matches": "Python"})), stream(json.dumps(got))]
+    monkeypatch.setattr(chatgpt.time, "sleep", lambda n: None)
+    for _ in range(2):  # a job with no answer is tried again
+        pipeline.match_waiting(now)
+    with db.session_scope() as s:
+        j = s.get(Job, jid)
+        assert j.extraction["skills_required"] == ["python"] and j.explanation["why_it_matches"] == "Python"
+        assert budget.spent(s)["month_total"] == 0
+    assert {a[1]["model"] for a in ai.asked} == {"gpt-6-luna"}
+    n = len(ai.asked)
+    assert pipeline.match_waiting(now) == {"read": 0, "explained": 0} and len(ai.asked) == n  # each job once
+
+
+def test_the_site_leaves_the_networking_drafts_to_the_mac(ai, monkeypatch):
+    from app.models import Lead
+    with db.session_scope() as s:
+        s.add(Lead(name="Fernway", mode="near", norm_name="fernway"))
+    made = []
+    monkeypatch.setattr(network, "find_companies", lambda: None)
+    monkeypatch.setattr(network, "prepare", lambda want, now: made.append(now) or {"added": 1})
+    afternoon = datetime(2026, 12, 28, 20, 0, tzinfo=timezone.utc)  # 15:00 in Toronto
+    settings(on=True)
+    assert network.morning(afternoon.replace(hour=14)) is None
+    sign_in(ai)
+    settings(on=True)
+    assert network.morning(afternoon) == {"added": 1} and network.morning(afternoon) is None and len(made) == 1
 
 
 # ---------------- resumes in advance ----------------
@@ -272,7 +335,7 @@ def test_one_side_makes_the_resumes_in_advance(ai, monkeypatch):
     sign_in(ai)
     with db.session_scope() as s:
         update_settings(s, {"budget": {"ai_monthly": 0.0}})  # no money left, and none needed
-    assert chatgpt.hourly()["built"] == 1 and len(built) == 2
+    assert chatgpt.hourly()["resumes"]["built"] == 1 and len(built) == 2
 
 
 def test_a_limit_in_the_middle_stops_the_run_and_keeps_the_job_waiting(ai, monkeypatch):

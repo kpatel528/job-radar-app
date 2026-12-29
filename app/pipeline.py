@@ -6,7 +6,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 from rapidfuzz import fuzz
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from . import budget, llm, notify, prefs, scoring, shared, tenancy
 from .config import TZ, load_profile
@@ -364,6 +364,47 @@ def _run(kind, adapters, now, use_ai) -> dict:
     with session_scope() as s:
         notify.deliver_due(s)
     return {"run_id": run_id, "status": "ok", **stats}
+
+
+def match_waiting(now: datetime) -> dict:
+    """What a search on the site leaves out while only your ChatGPT plan may be used: read the new jobs' requirements, score them
+    again, and explain the top picks. Best match first; each is saved as it is done, so a stop loses nothing."""
+    out = {"read": 0, "explained": 0}
+    if not llm.available():
+        return out
+    profile, since = load_profile(), now - timedelta(hours=26)
+    with session_scope() as s:
+        settings = get_settings(s)
+        rows = s.execute(select(Job).where(Job.first_seen_at >= since, Job.status == "open", Job.dismissed.is_(False), Job.track.is_not(None),
+                                           Job.eligibility != "no", func.length(Job.description) > 200)).scalars().all()
+        read = [j.id for j in sorted(rows, key=lambda j: -(j.relevance or 0)) if not j.extraction][:60]
+        last = s.scalar(select(func.max(Job.top_pick_run_id)).where(Job.first_seen_at >= since))
+        tops = [j.id for j in sorted(rows, key=lambda j: -(j.relevance or 0)) if last and j.top_pick_run_id == last and not j.explanation]
+        tops = tops[: settings["ai"]["explanations_per_run"]]
+    prof, misses = llm.public_profile(profile), 0
+    try:
+        for i in read:
+            if misses == 3:  # something is wrong, not these jobs: they are tried again next hour
+                out["note"] = "AI gave no answer"
+                break
+            with session_scope() as s:
+                j = s.get(Job, i)
+                ex = llm.extract(s, settings, j.title, j.company.name, j.description)
+                misses = 0 if ex else misses + 1
+                if ex:
+                    j.extraction = ex
+                    apply_score(j, profile, settings)
+                    out["read"] += 1
+        for i in tops:
+            with session_scope() as s:
+                j = s.get(Job, i)
+                ex = llm.explain(s, settings, prof, f"{j.title} at {j.company.name}\nLocations: {j.locations}\n{j.description or ''}")
+                if ex:
+                    j.explanation = ex
+                    out["explained"] += 1
+    except (budget.BudgetExceeded, budget.NeedsConfirmation) as e:
+        out["note"] = f"AI waits: {e}"
+    return out
 
 
 def _queue_run_notifications(s, settings, run_id, kind, now, top_jobs, new_jobs):

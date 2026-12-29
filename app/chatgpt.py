@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import secrets as rnd
 import tempfile
@@ -30,10 +31,11 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
-from . import ai_models, budget, db, runtime, tenancy
+from . import ai_models, budget, db, memo, runtime, tenancy
 from .settings_store import get_settings, update_settings
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 ISSUER = "https://auth.openai.com"
 AUTHORIZE = ISSUER + "/api/accounts/authorize"
 TOKEN = ISSUER + "/api/accounts/oauth/token"  # noqa: S105 - an address, not a secret
@@ -49,6 +51,7 @@ APP_NAME = "Job Radar"
 SIGNED_OUT = {"invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"}
 BUSY = {"subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable"}
 LIMIT = "subscription_sharing_usage_limit_exceeded"
+LIGHT = "openai:gpt-6-luna"  # matching jobs: small, frequent requests, so they use little of the plan
 PAUSE = 30 * 60      # seconds without new requests after a usage limit
 AWAY = timedelta(hours=2)  # no sign of the Mac for this long: it is off
 SECONDS = 280        # one answer never takes longer
@@ -122,19 +125,35 @@ def covers(model_id: str | None = None) -> bool:
     return (model_id or "openai:").startswith("openai:") and here() and time.time() >= _pause["until"] and connected()
 
 
-def refuses(settings: dict | None = None) -> str | None:
-    """Why this work must not go to the paid key instead: you chose the plan, and didn't allow the key."""
-    if not tenancy.is_owner() or covers():
-        return None
+def keys_off(settings: dict | None = None) -> bool:
+    """You chose your ChatGPT plan and didn't allow your paid AI keys. Then no AI key of yours can be read at all (secrets.own),
+    on the Mac or on the site. People with their own accounts are not affected."""
+    if not tenancy.is_owner():
+        return False
     if settings is None:
+        off = memo.get("chatgpt", "keys_off")
+        if off is not memo.MISSING:
+            return off
         with db.session_scope() as s:
             settings = get_settings(s)
+        off = _off(settings)
+        memo.put("chatgpt", "keys_off", off)
+        return off
+    return _off(settings)
+
+
+def _off(settings: dict) -> bool:
     c = settings.get("chatgpt") or {}
-    if not c.get("on") or c.get("fallback"):
+    return bool(c.get("on")) and not c.get("fallback")
+
+
+def refuses(settings: dict | None = None) -> str | None:
+    """Why this work must not go to a paid key instead: you chose the plan, and didn't allow the keys."""
+    if not tenancy.is_owner() or covers() or not keys_off(settings):
         return None
     if not here():
-        return ("Resumes and cover letters use your ChatGPT plan, which only works in the Job Radar on your Mac. Open it there "
-                "(http://127.0.0.1:8765), or allow your API key in Settings → ChatGPT plan.")
+        return ("Job Radar's AI uses your ChatGPT plan, which only works in the Job Radar on your Mac. Open it there "
+                "(http://127.0.0.1:8765), or allow your API keys in Settings → ChatGPT plan.")
     return _pause["why"] if connected() else "You're signed out of ChatGPT. Sign in again in Settings → ChatGPT plan."
 
 
@@ -397,16 +416,28 @@ def offered() -> list[str]:
 
 
 # ---------------- the Mac's hourly turn ----------------
-def hourly() -> dict | None:
-    """Make the resumes that are waiting, and leave a note that this Mac is on. Runs just after the site's own hourly check."""
-    from . import advance
+def hourly(now: datetime | None = None) -> dict | None:
+    """The AI work that waited for this Mac: match the new jobs, make the resumes, then the day's networking drafts. Leaves a note
+    that the Mac is on. Runs just after the site's own hourly check."""
+    from . import advance, network, pipeline
     if not covers():
         return None
+    now = now or datetime.now(timezone.utc)
     with db.session_scope() as s:
-        if not get_settings(s)["chatgpt"]["on"]:
+        settings = get_settings(s)
+        if not settings["chatgpt"]["on"]:
             return None
-        update_settings(s, {"chatgpt": {"seen": datetime.now(timezone.utc).isoformat()}})
-    return advance.build(time.monotonic() + 45 * 60)
+        update_settings(s, {"chatgpt": {"seen": now.isoformat()}})
+    out, steps = {}, [("matched", lambda: pipeline.match_waiting(now)), ("resumes", lambda: advance.build(time.monotonic() + 45 * 60, now))]
+    if keys_off(settings):
+        steps.append(("network", lambda: network.morning(now)))  # the site left it to this Mac
+    for name, step in steps:
+        try:
+            out[name] = step()
+        except Exception as e:  # noqa: BLE001 - one part never stops the others
+            log.warning("chatgpt: %s stopped (%s)", name, type(e).__name__)
+            out[name] = {"error": type(e).__name__}
+    return out
 
 
 # ---------------- Settings page ----------------
@@ -426,7 +457,7 @@ def show():
     note, _note["text"] = _note["text"], ""
     return {**settings["chatgpt"], "here": here(), "live": here() and runtime.mac_writer(), "connected": on, "email": a.get("email", "") if on else "",
             "known": bool(a), "paused": _pause["why"] if on and time.time() < _pause["until"] else "", "welcome": bool(on and f.get("welcome")),
-            "model": ai_models.BY_ID[model(settings)]["label"], "note": note, "usage": USAGE}
+            "model": ai_models.BY_ID[model(settings)]["label"], "light": ai_models.BY_ID[LIGHT]["label"], "note": note, "usage": USAGE}
 
 
 @router.get("/api/chatgpt/check")

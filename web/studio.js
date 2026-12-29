@@ -227,7 +227,7 @@ async function studioTailor(el) {
   try { mm = await studioModels(); } catch (e) { mm = { models: [], default: "" }; }
   const d = studioDraft();
   const groups = [...new Set(mm.models.map((m) => m.provider_label))];
-  const opt = (m) => `<option value="${m.id}" ${m.id === mm.default ? "selected" : ""} ${m.available ? "" : "disabled"}>${esc(m.label)} · ${m.plan ? "ChatGPT plan" : `~${money(m.typical_cost)}`}${m.available ? "" : " (add key)"}</option>`;
+  const opt = (m) => `<option value="${m.id}" ${m.id === mm.default ? "selected" : ""} ${m.available ? "" : "disabled"}>${esc(m.label)} · ${m.plan ? "ChatGPT plan" : `~${money(m.typical_cost)}`}${m.available ? "" : ` (${esc(m.why || "add key")})`}</option>`;
   const running = BG.tasks.find((t) => t.id === studio.pendingId && t.status === "running");
   const plan = mm.models.some((m) => m.plan), canFast = mm.models.filter((m) => m.available && !m.plan && (mm.fast_price || {})[m.id]);
   el.innerHTML = `<div class="card"><div class="form-grid">
@@ -244,7 +244,7 @@ async function studioTailor(el) {
     <p class="tiny muted">About 15 seconds instead of 25, at ${N(mm.fast_price[canFast[0].id])} times the price. Also used when the extension makes a resume while you wait. Resumes made in advance and comparisons keep the normal price.</p>` : ""}
     <details id="txCmp" style="margin-top:10px"><summary class="small"><b>Compare models</b> — tailor this job with several models at once and see them side by side</summary>
       <div class="mpick">${mm.models.map((m) => `<label class="${m.available ? "" : "off"}"><input type="checkbox" value="${m.id}" ${m.available ? "" : "disabled"}>
-        <span>${esc(m.label)} <span class="tiny muted">${m.plan ? "ChatGPT plan" : `~${money(m.typical_cost)}`}${m.available ? "" : " · needs " + esc(m.provider_label) + " key"}</span></span></label>`).join("")}</div>
+        <span>${esc(m.label)} <span class="tiny muted">${m.plan ? "ChatGPT plan" : `~${money(m.typical_cost)}`}${m.available ? "" : ` · ${esc(m.why || `needs ${m.provider_label} key`)}`}</span></span></label>`).join("")}</div>
       <div class="actionbar"><button id="txCmpGo">Compare selected</button><span class="small muted" id="txCmpState">Each model is a separate run and is charged separately. All of them run at the same time.</span></div></details></div>`;
   ["#txCo", "#txTi", "#txUrl", "#txJd"].forEach((s) => ($(s).oninput = () => studioDraft(true)));
   const job = () => ({ jd: $("#txJd").value, company: $("#txCo").value, title: $("#txTi").value, url: $("#txUrl").value, job_id: studioDraft().job_id || null });
@@ -415,7 +415,7 @@ async function coachModelPicker() {
   let mm; try { mm = await studioModels(); } catch (e) { return ""; }
   const cur = coachModel() || mm.default;
   return `<label class="field" style="margin:0;min-width:280px"><span>AI model for suggestions</span><select id="coModel">${mm.models.map((m) =>
-    `<option value="${m.id}" ${m.id === cur ? "selected" : ""} ${m.available ? "" : "disabled"}>${esc(m.label)}${m.available ? "" : " (add key)"}</option>`).join("")}</select></label>`;
+    `<option value="${m.id}" ${m.id === cur ? "selected" : ""} ${m.available ? "" : "disabled"}>${esc(m.label)}${m.available ? "" : ` (${esc(m.why || "add key")})`}</option>`).join("")}</select></label>`;
 }
 function coachPickerWire() { if ($("#coModel")) $("#coModel").onchange = (e) => localStorage.setItem("jr.coachModel", e.target.value); }
 function coachIdeas(terms) {

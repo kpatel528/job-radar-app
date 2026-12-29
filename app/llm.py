@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from . import budget, secrets
+from . import ai_models, budget, chatgpt, secrets
 from .models import LLMCall
 
 EXTRACT_SCHEMA = {
@@ -57,10 +57,14 @@ EXPLAIN_SYSTEM = ("You assess fit between a candidate and a job. Use ONLY facts 
 
 
 def available() -> bool:
-    return bool(secrets.get("anthropic_api_key"))
+    return chatgpt.covers(chatgpt.LIGHT) or bool(secrets.get("anthropic_api_key"))
 
 
 def _call(s, settings, model: str, system: str, user: str, schema: dict, task: str, max_tokens: int = 1500) -> dict | None:
+    if chatgpt.covers(chatgpt.LIGHT):
+        return _on_plan(s, system, user, schema, task)
+    if why := chatgpt.refuses(settings):  # the limit was just reached: wait, don't use the paid key
+        raise chatgpt.PlanLimit(why)
     import anthropic
 
     est = budget.estimate(model, len(system + user) // 3 + 200, max_tokens)
@@ -89,6 +93,21 @@ def _call(s, settings, model: str, system: str, user: str, schema: dict, task: s
         return json.loads(text)
     except json.JSONDecodeError:
         return None
+
+
+def _on_plan(s, system: str, user: str, schema: dict, task: str) -> dict | None:
+    """The same on your ChatGPT plan, with its lightest model. Costs nothing extra."""
+    name = chatgpt.LIGHT.split(":")[1]
+    try:
+        text, tin, tout = chatgpt.ask(name, system, user, schema, {"effort": "low"})
+        data = json.loads(text)
+    except chatgpt.PlanLimit:
+        raise
+    except (ai_models.ModelError, ValueError) as e:
+        s.add(LLMCall(provider="openai", model=name, task=task, est_cost=0, status=f"error: {str(e)[:120]}"))
+        return None
+    s.add(LLMCall(provider="openai", model=name, task=task, tokens_in=tin, tokens_out=tout, est_cost=0, cost=0))
+    return data
 
 
 def extract(s, settings, title: str, company: str, description: str) -> dict | None:

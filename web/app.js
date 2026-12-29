@@ -1404,11 +1404,11 @@ settingsTabs.chatgpt = async (el) => {
   const usage = `<a href="${esc(c.usage)}" target="_blank" rel="noopener">Manage usage ↗</a>`;
   const seen = c.seen && Date.now() - new Date(c.seen) < 2 * 3600e3;
   const go = (id, label) => `<button class="gptbtn" id="${id}"><img src="/static/chatgpt.svg" alt="" width="18" height="18">${label}</button>`;
-  const status = c.connected ? `<p class="small"><span class="dot ok"></span> Using ChatGPT plan${c.email ? `, signed in as <b>${esc(c.email)}</b>` : ""}. ${usage}</p>` : `<p class="small"><span class="dot"></span> Not signed in${c.on ? ", so resumes and cover letters are waiting" : ""}.</p>`;
+  const status = c.connected ? `<p class="small"><span class="dot ok"></span> Using ChatGPT plan${c.email ? `, signed in as <b>${esc(c.email)}</b>` : ""}. ${usage}</p>` : `<p class="small"><span class="dot"></span> Not signed in${c.on ? ", so the AI is waiting" : ""}.</p>`;
   el.innerHTML = `${c.note ? `<div class="banner bad" role="alert"><span class="grow">${esc(c.note)}</span></div>` : ""}
     ${c.paused ? `<div class="banner warn" role="status"><span class="grow"><b>Usage limit reached.</b> ${esc(c.paused.split(" See ")[0])} Job Radar tries again within half an hour.</span><a class="btn" href="${esc(c.usage)}" target="_blank" rel="noopener">Manage usage</a></div>` : ""}
     <div class="card"><h2>Use your ChatGPT plan</h2>
-      <p class="small">Write resumes and cover letters with the usage included in your ChatGPT plan, not your paid API key. They are written with ${esc(c.model)}.</p>
+      <p class="small">Job Radar's AI uses what's included in your ChatGPT plan, not your paid API keys. Resumes and cover letters are written with ${esc(c.model)}. Jobs are matched with ${esc(c.light)}, a light model that uses little of your plan.</p>
       ${c.here ? `${status}<div class="actionbar">${c.connected ? `<button id="cgTest">Test</button><button id="cgOther">Use another account</button><button class="danger" id="cgOut">Sign out</button>` : `${go("cgGo", "Continue with ChatGPT")}${c.known ? `<button id="cgOther">Use another account</button>` : ""}`}</div>
         <p class="tiny muted">You sign in on OpenAI's own page. Job Radar never sees your password or your chats. The sign-in is kept in a file on this Mac that only you can read, never on your website.</p>`
       : `<p class="small">${c.on ? `<span class="dot ${seen ? "ok" : ""}"></span> On. ${c.seen ? `Your Mac was last on: ${esc(fmtDate(c.seen)).replace(/\.$/, "")}.` : ""}` : `<span class="dot"></span> Not set up.`} OpenAI allows this only for apps on your own computer, so it runs in the Job Radar on your Mac.</p>
@@ -1416,24 +1416,25 @@ settingsTabs.chatgpt = async (el) => {
         <p class="tiny muted">If that page doesn't open, start Job Radar there with <code>./run.sh --live</code>.</p>`}</div>
     ${c.here && !c.live ? `<div class="banner info"><span class="grow">This Job Radar uses its own data, not your website's. To write for your website, start it with <code>./run.sh --live</code>.</span></div>` : ""}
     <div class="card"><h2>When the plan can't be used</h2>
-      <p class="small">Your Mac may be off, or you may have reached your limit. Resumes and cover letters then wait, and nothing is charged.</p>
-      <label class="check"><input type="checkbox" id="cgKey" ${c.fallback ? "checked" : ""}> Use my API key instead of waiting (this costs money)</label>
-      ${c.here ? "" : `<p class="tiny muted">With this on, resumes you ask for on this website always use the key.</p>`}</div>
+      <p class="small">Your Mac may be off, or you may have reached your limit. The AI then waits, and nothing is charged: ${c.on && !c.fallback ? "your paid AI keys are switched off" : "this switches your paid AI keys off"}.</p>
+      <label class="check"><input type="checkbox" id="cgKey" ${c.fallback ? "checked" : ""}> Use my API keys instead of waiting (this costs money)</label>
+      ${c.here ? "" : `<p class="tiny muted">With this on, AI work on this website always uses the keys.</p>`}</div>
     <div class="card"><h2>What uses what</h2><ul class="small">
-      <li><b>Your plan:</b> resumes and cover letters, and everything else Job Radar writes with OpenAI while you use it on your Mac.</li>
-      <li><b>Your API keys:</b> reading and matching new jobs, the morning Network drafts, and any model that isn't OpenAI's.</li>
+      <li><b>Your plan, once an hour while your Mac is on:</b> matching new jobs, resumes in advance and the day's Network drafts.</li>
+      <li><b>Your plan, when you ask on your Mac:</b> everything else the AI writes. This website's AI buttons don't work while your paid keys are off.</li>
+      <li><b>Still separate:</b> TheirStack, Hunter and Firecrawl aren't AI, so they keep using their own keys and credits.</li>
       <li><b>The extension:</b> under My details, Job Radar, change the address to <code>${local}</code>. The key stays the same.</li></ul></div>`;
   const begin = (another) => async (e) => { e.currentTarget.disabled = true; try { location.href = (await api("/api/chatgpt/start", { method: "POST", body: JSON.stringify({ another }) })).url; } catch (x) { toast(x.message, "err"); settingsTabs.chatgpt(el); } };
   if ($("#cgGo")) $("#cgGo").onclick = begin(false);
   if ($("#cgOther")) $("#cgOther").onclick = begin(true);
   if ($("#cgTest")) $("#cgTest").onclick = async (e) => { const b = e.currentTarget; b.disabled = true; try { const r = await api("/api/chatgpt/check"); toast(r.detail, r.ok ? "ok" : "err"); } catch (x) { toast(x.message, "err"); } b.disabled = false; };
   if ($("#cgOut")) $("#cgOut").onclick = async () => {
-    if (!(await sure("Sign out of ChatGPT?", "Resumes and cover letters go back to your paid API key.", "Sign out"))) return;
+    if (!(await sure("Sign out of ChatGPT?", "Job Radar's AI goes back to your paid API keys.", "Sign out"))) return;
     const r = await api("/api/chatgpt/sign-out", { method: "POST" });
     toast(r.confirmed ? "Signed out" : "Signed out here. OpenAI didn't confirm it, so also disconnect Job Radar in ChatGPT's settings.", r.confirmed ? "ok" : "err"); settingsTabs.chatgpt(el); };
   $("#cgKey").onchange = async (e) => { try { await api("/api/chatgpt", { method: "PUT", body: JSON.stringify({ fallback: e.target.checked }) }); toast("Saved", "ok"); } catch (x) { e.target.checked = !e.target.checked; toast(x.message, "err"); } };
   if (c.welcome) {
-    const m = modal(`<h2>You're using your ChatGPT plan</h2><p class="small">Resumes and cover letters now use the usage included in your plan. You can see it and set a limit for Job Radar in ChatGPT's settings.</p>
+    const m = modal(`<h2>You're using your ChatGPT plan</h2><p class="small">Job Radar's AI now uses what's included in your plan. You can see it and set a limit for Job Radar in ChatGPT's settings.</p>
       <div class="actionbar" style="justify-content:flex-end"><a class="btn" href="${esc(c.usage)}" target="_blank" rel="noopener">Manage usage</a><button class="primary" id="cgOk">Got it</button></div>`, () => api("/api/chatgpt/got-it", { method: "POST" }).catch(() => {}));
     $("#cgOk", m).onclick = () => m.remove();
   }

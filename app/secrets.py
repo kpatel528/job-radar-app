@@ -89,11 +89,24 @@ def get(name: str) -> str | None:
     from . import shared, tenancy
     if shared.lends(name):
         with tenancy.acting_as(tenancy.OWNER):
-            return own(name)
+            return stored(name)
     return None
 
 
+AI_KEYS = {k for k, v in CATALOG.items() if v["group"] == "AI"}
+
+
 def own(name: str) -> str | None:
+    """This account's key, ready to be used. The owner's AI keys can't be while only the ChatGPT plan may be used."""
+    if name in AI_KEYS:
+        from . import chatgpt
+        if chatgpt.keys_off():
+            return None
+    return stored(name)
+
+
+def stored(name: str) -> str | None:
+    """The saved key, whether or not it may be used now: to show that it is set, or for a free check."""
     if name == "data_encryption_key" and _db_mode():
         return runtime.master_key()
     from . import tenancy
@@ -194,7 +207,7 @@ def own_status() -> dict[str, bool]:
         except Exception:  # noqa: BLE001, S110 - database not ready: report keys as missing
             pass
         return {k: k in have for k in KNOWN}
-    return {k: k in have or bool(own(k)) for k in KNOWN}
+    return {k: k in have or bool(stored(k)) for k in KNOWN}
 
 
 def where() -> str:

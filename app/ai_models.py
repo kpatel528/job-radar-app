@@ -82,8 +82,8 @@ def usable(settings: dict) -> str:
     """The model chosen in Resume Studio, or the best one there is a key for when the chosen one has none."""
     from . import chatgpt
     want = settings.get("tailor_model") or DEFAULT
-    if want.startswith("openai:") and want in BY_ID and chatgpt.refuses(settings):
-        return want  # it waits for your ChatGPT plan: don't pick another company's paid model instead
+    if chatgpt.keys_off(settings):  # only your ChatGPT plan: never another company's paid model instead
+        return chatgpt.model(settings)
     if want in BY_ID and (on_plan(want) or secrets.get(KEY[split(want)[0]])):
         return want
     have = {p for p, k in KEY.items() if secrets.get(k)}
@@ -92,11 +92,12 @@ def usable(settings: dict) -> str:
 
 def catalog() -> list[dict]:
     from . import chatgpt
-    plan = chatgpt.covers()
+    plan, off = chatgpt.covers(), chatgpt.keys_off()
     have = {p: bool(secrets.get(k)) or (plan and p == "openai") for p, k in KEY.items()}
     return [{**{k: v for k, v in m.items() if k != "price"}, "provider": m["id"].split(":")[0],
              "provider_label": PROVIDER_LABEL[m["id"].split(":")[0]], "available": have[m["id"].split(":")[0]],
              "plan": plan and m["id"].startswith("openai:"),
+             "why": ("only on your Mac" if m["id"].startswith("openai:") else "paid key, switched off") if off else "",
              "typical_cost": 0.0 if plan and m["id"].startswith("openai:") else round(sum(n / 1e6 * p for n, p in zip(TYPICAL, m["price"], strict=True)), 4)} for m in MODELS]
 
 
@@ -110,8 +111,10 @@ def call(model_id: str, system: str, library: str, user: str, schema: dict, max_
         text, tin, tout = chatgpt.ask(model, system + "\n\nCANDIDATE FACT LIBRARY:\n" + library, user, schema,
                                       {"effort": "low"} if quick and model_id in QUICK else None)
         return _parsed(model_id, text), tin, tout, time.time() - t0
-    if provider == "openai" and chatgpt.here() and (why := chatgpt.refuses()):
+    if provider == "openai" and (why := chatgpt.refuses()):
         raise chatgpt.PlanLimit(why)
+    if provider != "openai" and chatgpt.keys_off():
+        raise ModelError("You chose to use only your ChatGPT plan, so pick one of OpenAI's models.")
     if plan:  # a request running beside this one just reached the limit
         raise chatgpt.PlanLimit("You've just reached your ChatGPT limit. Try again to use your API key.")
     key = secrets.get(KEY[provider])

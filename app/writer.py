@@ -12,9 +12,6 @@ from .models import LLMCall
 KEY_NAME = {"anthropic": "anthropic_api_key", "openai": "openai_api_key", "gemini": "gemini_api_key"}
 
 
-PLAN_ONLY = {"cover_letter", "tailor_rewrite"}  # what the live site also leaves to the Mac once you chose your ChatGPT plan
-
-
 class WriterUnavailable(Exception):
     pass
 
@@ -27,7 +24,7 @@ def generate(s, settings, system: str, user: str, schema: dict, task: str, provi
              max_tokens: int = 3000, confirmed: bool = False) -> dict:
     if provider is None and chatgpt.covers():
         return _on_plan(s, settings, system, user, schema, task)
-    if provider is None and (chatgpt.here() or task in PLAN_ONLY) and (why := chatgpt.refuses(settings)):
+    if provider is None and (why := chatgpt.refuses(settings)):
         raise chatgpt.PlanLimit(why)
     provider = provider or settings["writing"]["provider"]
     model = model or settings["writing"]["model"]
