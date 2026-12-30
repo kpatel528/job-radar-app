@@ -187,9 +187,12 @@ def _words(subject: str, body: str) -> tuple[str, str]:
 
 
 def _get(s, cid: int, lock: bool = False) -> tuple[Contact, Lead]:
+    if lock:
+        from .settings_store import lock_user
+        lock_user(s, 3)
     q = select(Contact).where(Contact.id == cid)
     c = s.execute(q.with_for_update() if lock else q).scalar_one()
-    return c, s.get(Lead, c.lead_id)
+    return c, s.get(Lead, c.lead_id, with_for_update=lock)
 
 
 def send_test(s, cid: int, me: dict, subject: str, body: str) -> None:
@@ -200,17 +203,23 @@ def send_test(s, cid: int, me: dict, subject: str, body: str) -> None:
         raise Refused("Gmail didn't confirm the test. Look in your inbox before you try again.")
 
 
-def send_first(cid: int, me: dict, subject: str, body: str, now: datetime | None = None) -> dict:
+def send_first(cid: int, me: dict, subject: str, body: str, now: datetime | None = None, *, recipient: str | None = None) -> dict:
     from . import db
     now = now or utcnow()
     subject, body = _words(subject, body)
     with db.session_scope() as s:  # claimed before sending, so a second click or tab can't send it twice
         c, lead = _get(s, cid, lock=True)
+        if recipient is not None and recipient != network.who(c)["email"]:
+            raise Refused("The address changed. Reload and review the new recipient.")
         w = network.who(c)
         if c.status != "new":
             raise Refused("You already wrote to this person.")
         if lead.refuses or lead.status == "no":
             raise Refused("This company doesn't want these messages.")
+        if network.executive(c.role):
+            raise Refused("Choose a team member instead of a CEO.")
+        if network.wrote(network.written_to(s), lead):
+            raise Refused("You already contacted this company.")
         if not w["email"]:
             raise Refused("There is no email address for this person yet.")
         if sent_today(s, now) >= network.MAX_PER_DAY:
@@ -237,7 +246,7 @@ def send_first(cid: int, me: dict, subject: str, body: str, now: datetime | None
     return {"ok": True, "sure": sure}
 
 
-def send_follow_up(cid: int, me: dict, subject: str, body: str, now: datetime | None = None) -> dict:
+def send_follow_up(cid: int, me: dict, subject: str, body: str, now: datetime | None = None, *, recipient: str | None = None) -> dict:
     """In the same conversation as the first letter. Looks for a reply first: nobody who answered gets a reminder."""
     from . import db
     now = now or utcnow()
@@ -245,6 +254,8 @@ def send_follow_up(cid: int, me: dict, subject: str, body: str, now: datetime | 
     check_replies(now, only=cid)
     with db.session_scope() as s:
         c, lead = _get(s, cid, lock=True)
+        if recipient is not None and recipient != network.who(c)["email"]:
+            raise Refused("The address changed. Reload and review the new recipient.")
         w, due = network.who(c), follow_up_at(c)
         if c.status != "sent":
             raise Refused({"replied": "They already replied, so this wasn't sent.", "bounced": "The first letter didn't arrive, so this wasn't sent."}.get(c.status, "This person isn't waiting for a follow-up."))
@@ -252,7 +263,7 @@ def send_follow_up(cid: int, me: dict, subject: str, body: str, now: datetime | 
             raise Refused("Two follow-ups is the limit. Leave it here.")
         if due > now:
             raise Refused(f"It's too soon. This one is due on {due.astimezone(TZ):%B %d}.")
-        if lead.refuses or lead.status == "no" or not w["email"]:
+        if lead.refuses or lead.status == "no" or network.executive(c.role) or not w["email"]:
             raise Refused("There is no address you can write to here.")
         was = (c.last_sent_at, c.follow_ups or 0)
         c.last_sent_at, c.follow_ups = now, was[1] + 1
@@ -381,7 +392,7 @@ def replies_due(now: datetime | None = None, force: bool = False) -> dict | None
     if not mail.configured():
         return None
     with db.session_scope() as s:
-        if not force and _marks(s)[1].get("network_refused") == today:
+        if not force and _marks(s, read_only=True)[1].get("network_refused") == today:
             return None
     try:
         out, error = check_replies(now), None

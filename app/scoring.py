@@ -12,13 +12,13 @@ from .geo import in_gta, is_canada, remote_scope
 SYN = {
     "python": [r"\bpython\b"], "sql": [r"\bsql\b", r"postgres", r"mysql"], "postgresql": [r"postgres"],
     "pandas": [r"\bpandas\b"], "numpy": [r"\bnumpy\b"], "scikit-learn": [r"scikit|sklearn"],
-    "javascript": [r"javascript|\bjs\b"], "node.js": [r"node\.?js|\bnode\b"], "express": [r"\bexpress(\.js)?\b"],
-    "react": [r"\breact\b"], "flask": [r"\bflask\b"], "rest apis": [r"\brest(ful)?\b|\bapis?\b"], "git": [r"\bgit\b|github"],
+    "javascript": [r"javascript|\bjs\b"], "node.js": [r"node\.?js|\bnode\b"], "express": [r"\bexpress(?:\.?js| framework|\b(?=\s*[,/+)]))"],
+    "react": [r"\breact(?:\.?js)?\b(?!\s+(?:to|quickly|promptly|fast|appropriately|in|under)\b)"], "flask": [r"\bflask\b"], "rest apis": [r"\brest(ful)?\b|\bapis?\b"], "git": [r"\bgit\b|github"],
     "embedded c": [r"embedded"], "c": [r"\bc\b(?!\+|#)"], "arm assembly": [r"assembly"], "pytorch": [r"pytorch"],
     "html/css": [r"\bhtml\b|\bcss\b"], "tailwind": [r"tailwind"], "websockets": [r"websocket"], "bash/linux": [r"\blinux\b|\bbash\b|\bunix\b"],
     "freertos": [r"rtos"], "yolov8": [r"\byolo"], "aws ec2": [r"\baws\b|amazon web services"], "azure data pipelines": [r"\bazure\b"],
     "power bi": [r"power ?bi"], "tableau": [r"tableau"], "excel": [r"\bexcel\b"], "langgraph": [r"langgraph|langchain"],
-    "supabase": [r"supabase"], "java": [r"\bjava\b(?!script)"], "spring boot": [r"spring"], "c#": [r"c#|\.net\b"],
+    "supabase": [r"supabase"], "java": [r"\bjava\b(?!script)"], "spring boot": [r"\bspring\s*(?:boot|framework|mvc|security|cloud)\b"], "c#": [r"c#|\.net\b"],
     "c++": [r"c\+\+"], "angular": [r"angular"], "docker": [r"docker|container"], "kubernetes": [r"kubernetes|\bk8s\b"],
     "ci/cd tooling": [r"ci/cd|jenkins|github actions"], "r": [r"\br\b(?: programming| language|,|/)"], "bloomberg terminal": [r"bloomberg"],
     "machine learning": [r"machine learning|\bml\b"], "statistics": [r"statistic"], "typescript": [r"typescript"], "go": [r"\bgolang\b"],
@@ -70,7 +70,7 @@ def job_level(job: dict, yrs: int | None) -> tuple[bool, str]:
     title = (job.get("title") or "").strip()
     desc = job.get("description") or ""
     strong = _has(STRONG_ENTRY, title)
-    if _not_entry(title) and not strong:
+    if _has(r"^(?:senior|sr\.?|principal|staff|director|lead)\s", title) or (_not_entry(title) and not strong):
         return False, "Senior / lead / manager or level II+ title"
     if job.get("employment_type") == "internship" or strong:
         return True, "Internship / co-op / new-grad title"
@@ -90,11 +90,24 @@ SCAM = [r"telegram|whatsapp|signal app", r"(purchase|buy) (your own )?(equipment
         r"pay (a )?(fee|deposit) to", r"wire transfer", r"crypto(currency)? payment"]
 AGENCY = r"staffing|recruitment agency|on behalf of (our|a) client|our client is|confidential company|talent solutions"
 CITIZEN = r"(canadian|u\.?s\.?) citizen(ship)? (is )?(required|only)|must be a (canadian |u\.?s\.? )?citizen|citizens? or permanent residents? only|permanent resident(s)? (only|required)|security clearance|secret clearance|clearance (is )?required|enhanced reliability"
-FRENCH = r"bilingual|french (is )?(required|essential|mandatory)|(fluent|fluency) in (english and )?french|maîtrise du français|français"
+FRENCH = (r"\bbilingual\b(?![^\n.;]{0,35}\b(?:spanish|mandarin|german)\b)|(?:french|français)\s+(?:is )?(?:required|essential|mandatory|obligatoire)|"
+          r"(?:must (?:speak|know|understand|be fluent in)|fluent in|fluency in|proficiency in|maîtrise du) (?:english and )?(?:french|français)")
 
 
 def _has(rx: str, text: str) -> bool:
     return bool(re.search(rx, text, re.I))
+
+
+def _required(pattern: str, text: str) -> bool:
+    # Negation and preference apply only to the local requirement.
+    text = re.sub(r"\bu\.s\.?", "US", text, flags=re.I)
+    for clause in re.split(r"[;\n.!?]|,(?!\s*(?:not required|optional|preferred|an? asset|a plus)\b)|\b(?:but|however|whereas)\b", text, flags=re.I):
+        if not _has(pattern, clause):
+            continue
+        if _has(r"\b(?:no|without)\s+(?:prior |active |current |existing |canadian )?(?:french|bilingual|security clearance|secret clearance|clearance|citizenship)|\bnot (?:a )?(?:require[ds]?|necessary|mandatory|needed|essential|prerequisite)|\b(?:optional|preferred|asset|bonus|nice to have|plus|desirable)\b", clause):
+            continue
+        return True
+    return False
 
 
 def classify_track(title: str, text: str) -> tuple[str | None, bool]:
@@ -162,9 +175,12 @@ def score_job(job: dict, profile: dict, settings: dict, now: datetime | None = N
     canada = any(is_canada(l) for l in locs)
     rscope = remote_scope(locs, desc)
     sponsor = (job.get("sponsorship") or "").lower()
-    if _has(CITIZEN, text) or "citizenship is required" in sponsor or ext.get("citizenship_or_pr_required"):
-        reasons_no.append("Requires citizenship / PR or security clearance")
-    if _has(FRENCH, text) or ext.get("french_required"):
+    if _required(CITIZEN, text) or "citizenship is required" in sponsor or ext.get("citizenship_or_pr_required"):
+        if _has(r"(?:able|eligible|ability) to (?:obtain|get) (?:a )?(?:security|secret) clearance", text) and not ext.get("citizenship_or_pr_required") and not _has(r"citizenship required|must be a (?:canadian )?citizen|must (?:have|hold)", text):
+            reasons_unclear.append("Check eligibility to obtain clearance")
+        else:
+            reasons_no.append("Requires citizenship / PR or security clearance")
+    if _required(FRENCH, text) or ext.get("french_required"):
         reasons_no.append("French / bilingual required (French is on hold)")
     if job.get("international"):
         if "offers sponsorship" not in sponsor and not ext.get("sponsorship_offered"):
@@ -197,6 +213,8 @@ def score_job(job: dict, profile: dict, settings: dict, now: datetime | None = N
         reasons_no.append(f"GPA cutoff {gpa.group(1)} above yours")
     yrs = ext.get("years_min") if ext.get("years_min") is not None else years_required(text)
     entry, level_reason = job_level(job, yrs)
+    if not track and _has(r"\b(?:marketing|student (?:services|housing|support|advisor)|campus (?:advisor|ambassador)|retail sales|social media|human resources)\b", title) and not _has(RESEARCH_ENTRY, title):
+        reasons_no.append("Outside the selected technical and research roles")
     if settings.get("entry_level_only", True) and not entry:
         reasons_no.insert(0, level_reason)
     if job.get("sheet"):  # a shared sheet's row is always shown; what would have hidden it becomes something to check

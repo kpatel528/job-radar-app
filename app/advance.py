@@ -1,6 +1,6 @@
 """Resumes made in advance, on the server, so they are ready even when your computer is off.
 
-After each hourly tick: the jobs in your apply list that were posted in the last 24 hours and have no resume yet, best match
+After each hourly tick: the new jobs in your apply list that have no resume yet (see `waiting` for how new), best match
 first. The whole description is needed. It comes from what the search stored, the employer's public job-board API, or the
 employer's own page when its robots.txt allows it. Job boards (LinkedIn, Indeed, Jobright ...) are never opened, so those
 jobs wait for you. Money: today's share of what is left of the month's AI budget, so it can't run out early.
@@ -34,6 +34,7 @@ router = APIRouter()
 MARK = "advance"
 WORKERS = 3
 NEEDS_SECONDS = 110     # a resume takes 30-50 seconds, up to twice that when it is corrected
+ON_PLAN = timedelta(days=3)
 GUESS = 0.07            # dollars, until today's first one tells us the real price
 NO_TEXT, BUILDING, FAILED = "no full description", "building", "didn't work"
 _CUT = re.compile(r"(\.\.\.|…|\b(show|read|see|view) more)\W*$", re.I)
@@ -153,15 +154,27 @@ def describe(job_id: int) -> str:
 
 
 # ---------------- which jobs, and how much money ----------------
+def _due(now):
+    n = func.coalesce(Job.ahead_failures, 0)
+    return or_(Job.ahead_at.is_(None),
+               (Job.ahead_note == BUILDING) & (Job.ahead_at < now - timedelta(hours=1)),
+               (Job.ahead_note == NO_TEXT) & (Job.ahead_at < now - timedelta(hours=8)),
+               (Job.ahead_note == FAILED) & or_(*[
+                   (n == i) & (Job.ahead_at <= now - timedelta(hours=delay))
+                   for i, delay in enumerate((1, 1, 2, 4))]))
+
+
 def waiting(s, now: datetime) -> list[Job]:
-    """Jobs on the apply list, posted in the last 24 hours, with no resume and not tried just now. Best match first."""
+    """Jobs on the apply list with no resume and not tried just now, best match first. With only your ChatGPT plan: found in the
+    last three days, whatever the posting date says, because the Mac that makes them sleeps at times and a posting that gives
+    only a date can be almost a day old when it is found. Where each resume costs money: posted in the last 24 hours."""
     from .autopilot import listed
 
-    tried = or_(Job.ahead_at.is_(None), (Job.ahead_note == BUILDING) & (Job.ahead_at < now - timedelta(hours=1)),
-                (Job.ahead_note == NO_TEXT) & (Job.ahead_at < now - timedelta(hours=8)))
-    rows = s.execute(listed(now).where(Job.international.is_(False), Job.auto_resume_id.is_(None), Job.posted_at >= now - timedelta(hours=48), tried)
+    plan = chatgpt.keys_off(get_settings(s))
+    period = Job.first_seen_at >= now - ON_PLAN if plan else Job.posted_at >= now - timedelta(hours=48)
+    rows = s.execute(listed(now).where(Job.international.is_(False), Job.auto_resume_id.is_(None), period, _due(now))
                      .order_by((Job.eligibility == "ok").desc(), Job.relevance.desc().nulls_last(), Job.id)).scalars()
-    return [j for j in rows if fresh_enough(j.posted_at, now, 24)]
+    return [j for j in rows if plan or fresh_enough(j.posted_at, now, 24)]
 
 
 def share(s, settings: dict, now: datetime, used: float) -> float:
@@ -182,9 +195,7 @@ def _today(marks: dict, now: datetime) -> dict:
 def _claim(job_id: int, now: datetime) -> bool:
     """Two ticks can overlap: only one of them gets a job."""
     with db.session_scope() as s:
-        old = s.execute(select(Job.ahead_at).where(Job.id == job_id)).scalar()
-        same = Job.ahead_at.is_(None) if old is None else Job.ahead_at == old
-        return s.execute(update(Job).where(Job.id == job_id, same, Job.auto_resume_id.is_(None)).values(ahead_at=now, ahead_note=BUILDING)
+        return s.execute(update(Job).where(Job.id == job_id, _due(now), Job.auto_resume_id.is_(None)).values(ahead_at=now, ahead_note=BUILDING)
                          .execution_options(synchronize_session=False)).rowcount == 1
 
 
@@ -194,6 +205,7 @@ def _one(job_id: int, now: datetime) -> dict:
 
     if not _claim(job_id, now):
         return {"state": "taken"}
+    transient = True
     out: dict = {"state": "failed"}
     try:
         if not describe(job_id):
@@ -202,12 +214,17 @@ def _one(job_id: int, now: datetime) -> dict:
             r = resume(ResumeIn(job_id=job_id, ahead=True))
             out = {"state": "built", "cost": r.get("cost") or 0.0}
     except HTTPException as e:
+        transient = e.status_code in (408, 425, 429) or e.status_code >= 500 or isinstance(e.__cause__, ai_models.ModelError)
         if e.status_code == 402:  # no money left: not this job's fault
             out = {"state": "stop"}
     except Exception:  # noqa: BLE001, S110 - one job never stops the others
         pass
     with db.session_scope() as s:
         j = s.get(Job, job_id)
+        if out["state"] == "failed":
+            j.ahead_failures = (j.ahead_failures or 0) + 1 if transient else 4
+        elif out["state"] == "built":
+            j.ahead_failures = 0
         j.ahead_note = {"built": None, "no_text": NO_TEXT, "failed": FAILED, "stop": None}[out["state"]]
         if out["state"] == "stop":
             j.ahead_at = None
@@ -271,7 +288,7 @@ class Conf(BaseModel):
 def show():
     now = utcnow()
     with db.session_scope() as s:
-        settings, marks = get_settings(s), cron._marks(s)[1]
+        settings, marks = get_settings(s), cron._marks(s, read_only=True)[1]
         day = _today(marks, now)
         ready = s.execute(select(func.count()).select_from(Job).where(Job.auto_resume_id.is_not(None), Job.posted_at >= now - timedelta(hours=48))).scalar()
         return {**settings["advance"], "today": day, "share": round(share(s, settings, now, day["cost"]), 2), "waiting": len(waiting(s, now)), "ready": ready,

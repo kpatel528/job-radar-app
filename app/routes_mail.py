@@ -42,7 +42,7 @@ def list_emails():
                         "confirms": e.confirms, "company": e.company, "title": e.title, "why": e.why, "due": e.due, "days_left": (date.fromisoformat(e.due) - today).days if e.due else None,
                         "job_id": e.job_id, "application_id": a.id if a else None, "stage": a.stage if a else None, "outcome": a.outcome if a else None, "done": e.done,
                         "likely": [jobs[i] for i in likely], "link": f"https://mail.google.com/mail/#all/{e.message_id}"})
-        _, marks = cron._marks(s)
+        _, marks = cron._marks(s, read_only=True)
         first = get_settings(s)["email_sync"]["times"][:1] or ["07:00"]
         hour = int(first[0][:2])
         return {"emails": out, "connected": connected, "last_ok": marks.get("emails_ok"), "error": marks.get("emails_error") if connected else None,

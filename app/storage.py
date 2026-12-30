@@ -1,12 +1,15 @@
-"""Blob storage in the database (cloud / shared mode). Each call uses its own short session."""
+"""Blob storage in the database (cloud / shared mode). Pass the caller session for transactional reads and writes."""
 from __future__ import annotations
 
 from . import db, memo, tenancy
 from .models import Blob
 
 
-def get(key: str) -> bytes | None:
+def get(key: str, s=None) -> bytes | None:
     key = tenancy.key(key)
+    if s is not None:
+        b = s.get(Blob, key)
+        return bytes(b.data) if b else None
     data = memo.get("file", key)
     if data is memo.MISSING:
         with db.session_scope() as s:

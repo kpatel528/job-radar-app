@@ -4,9 +4,10 @@ from __future__ import annotations
 import re
 import threading
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from rapidfuzz import fuzz
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from . import budget, llm, notify, prefs, scoring, shared, tenancy
 from .config import TZ, load_profile
@@ -14,7 +15,7 @@ from .db import session_scope
 from .geo import blocked, us_only
 from .models import AuditLog, Company, Job, JobSource, Run, Source, SourceRun
 from .normalize import canonical_key, norm_company, norm_title, norm_url, requisition_id, split_period, workday_host
-from .settings_store import get_settings
+from .settings_store import get_settings, lock_user
 from .sources.base import RawJob, SourceError
 from .sources.registry import build_adapters, sheet_adapters
 
@@ -85,6 +86,13 @@ def find_existing(s, raw: RawJob, company: Company) -> Job | None:
 
     def other_opening(cand: Job) -> bool:
         """Two requisition numbers on one Workday site are two openings, however alike the titles ("4 Months", "8 Months")."""
+        a, b = urlsplit(raw.url or ""), urlsplit(cand.apply_url or "")
+        if a.hostname and a.hostname == b.hostname:
+            def number(u):
+                return re.search(r"(?:/|[?&](?:job_?id|gh_jid|reqid)=)(\d{5,})(?:/)?(?:$|[?&#])", u, re.I)
+            x, y = number(raw.url), number(cand.apply_url)
+            if x and y and x[1] != y[1]:
+                return True
         crid = requisition_id(cand.apply_url)
         return bool(host and rid and crid and crid != rid and workday_host(cand.apply_url) == host)
     for cand in s.execute(select(Job).where(Job.company_id == company.id)).scalars():
@@ -103,15 +111,10 @@ def find_existing(s, raw: RawJob, company: Company) -> Job | None:
 
 
 def fresh_enough(posted: datetime | None, now: datetime, max_age_hours: int) -> bool:
-    """Posted within the window? A posting with no date is not kept (its age can't be checked).
-    A date with no time (e.g. "2026-12-17") counts as posted at the end of that day (UTC), so yesterday's
-    date-only postings are kept only while that day is inside the window."""
+    """Date-only sources provide midnight UTC. Never extend the window by guessing a later time."""
     if posted is None:
         return False
-    p = _as_utc(posted)
-    if (p.hour, p.minute, p.second, p.microsecond) == (0, 0, 0, 0):
-        p = p + timedelta(hours=23, minutes=59, seconds=59)
-    return p >= now - timedelta(hours=max_age_hours)
+    return now - timedelta(hours=max_age_hours) <= _as_utc(posted) <= now + timedelta(seconds=60)
 
 
 def upsert(s, raw: RawJob, run: Run, is_baseline: bool, window_start: datetime | None, now: datetime) -> tuple[Job, bool]:
@@ -230,6 +233,10 @@ def _run(kind, adapters, now, use_ai) -> dict:
     profile = load_profile()
     with session_scope() as s:
         settings = get_settings(s)
+        lock_user(s, 4)
+        active = s.scalar(select(Run.id).where(Run.status == "running", Run.started_at > now - timedelta(minutes=10)).limit(1))
+        if active:
+            return {"status": "busy", "message": "A run is already in progress"}
         run = Run(kind=kind, started_at=now)
         s.add(run)
         s.flush()
@@ -284,7 +291,7 @@ def _run(kind, adapters, now, use_ai) -> dict:
                 s.commit()  # kept even if storing the jobs fails
             new = 0
             seen_keys = set()
-            max_age = int(settings["freshness"].get("max_age_hours") or 24)
+            max_age = min(24, int(settings["freshness"].get("max_age_hours") or 24))
             wants = prefs.wants(settings)
             if sheet:
                 add_links(s, ad.key, raws)
@@ -293,7 +300,7 @@ def _run(kind, adapters, now, use_ai) -> dict:
             too_old = 0 if sheet else sum(1 for r in raws if not fresh_enough(r.posted_at, now, max_age))
             if not sheet:  # a sheet is copied as it is: no filter of any kind
                 raws = [r for r in raws if fresh_enough(r.posted_at, now, max_age) and prefs.matches(r, wants)
-                        and not blocked(r.locations, settings["blocked_places"], r.company)]
+                        and not blocked(r.locations, ["US", "QC"] if tenancy.is_owner() else settings["blocked_places"], r.company)]
             for raw in raws:
                 k = (raw.source_key, raw.source_job_id)
                 if k in seen_keys:
@@ -375,9 +382,20 @@ def match_waiting(now: datetime) -> dict:
     profile, since = load_profile(), now - timedelta(hours=26)
     with session_scope() as s:
         settings = get_settings(s)
-        rows = s.execute(select(Job).where(Job.first_seen_at >= since, Job.status == "open", Job.dismissed.is_(False), Job.track.is_not(None),
-                                           Job.eligibility != "no", func.length(Job.description) > 200)).scalars().all()
+        # Missing extraction is a durable queue. Fresh work comes first, then older
+        # sheet entries or still-open jobs the Mac missed while it was asleep.
+        pending = select(Job).where(Job.status == "open", Job.dismissed.is_(False), Job.track.is_not(None),
+                                    Job.eligibility != "no", func.length(Job.description) > 200,
+                                    or_(Job.deadline.is_(None), Job.deadline >= now.date().isoformat()),
+                                    ~Job.auto_state.in_(["applied", "skipped", "closed"]) | Job.auto_state.is_(None))
+        rows = s.scalars(pending.where(Job.first_seen_at >= since)).all()
         read = [j.id for j in sorted(rows, key=lambda j: -(j.relevance or 0)) if not j.extraction][:60]
+        if len(read) < 60 and tenancy.is_owner():
+            from . import chatgpt
+            if chatgpt.keys_off(settings):
+                from sqlalchemy import String, cast
+                backlog = pending.where(Job.first_seen_at < since, cast(Job.extraction, String).in_(("{}", "null"))).order_by(Job.first_seen_at.desc())
+                read += list(s.scalars(backlog.with_only_columns(Job.id).limit(60 - len(read))))
         last = s.scalar(select(func.max(Job.top_pick_run_id)).where(Job.first_seen_at >= since))
         tops = [j.id for j in sorted(rows, key=lambda j: -(j.relevance or 0)) if last and j.top_pick_run_id == last and not j.explanation]
         tops = tops[: settings["ai"]["explanations_per_run"]]

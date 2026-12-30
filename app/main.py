@@ -277,7 +277,8 @@ JOB_TABS = ("top", "A", "B", "C", "linkedin", "sheet", "INTL", "all", "dismissed
 @app.get("/api/jobs")
 def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new: bool = True, show_ineligible: bool = False,
          limit: int = Query(300, ge=1, le=500), after: int = Query(0, ge=0), posted_days: int = Query(0, ge=0, le=3650), sort: str = "best",
-         hide_applied: bool = False):
+         hide_applied: bool = False, posted_hours: int = Query(0, ge=0, le=240_000)):
+    window = timedelta(hours=posted_hours) if posted_hours else timedelta(days=posted_days)
     with db.session_scope() as s:
         cut = get_settings(s)["cutoffs"]
         latest = s.execute(select(func.max(Job.top_pick_run_id))).scalar()
@@ -303,11 +304,9 @@ def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new
                 w.append(Job.id.not_in(done))
             if kind:
                 w.append(Job.employment_type == kind)
-            if posted_days > 0:  # "posted in the last N days" (jobs without a posted date are left out)
-                since = datetime.now(timezone.utc) - timedelta(days=posted_days)
-                # A date with no time is stored as midnight UTC and counts as the end of that day, as in pipeline.fresh_enough.
-                # So one earlier moment also passes: the midnight that starts the day the window opens in.
-                w.append(or_(Job.posted_at >= since, Job.posted_at == since.replace(hour=0, minute=0, second=0, microsecond=0)))
+            if window:  # "posted in the last N hours or days" (jobs without a posted date are left out)
+                now = datetime.now(timezone.utc)
+                w.append(Job.posted_at.between(now - window, now))
             if elig:
                 w.append(Job.eligibility == elig)
             elif not ineligible and t not in ("top", "dismissed"):

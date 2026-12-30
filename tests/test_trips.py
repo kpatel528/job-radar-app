@@ -69,6 +69,12 @@ def test_a_page_opens_one_connection_and_more_rows_cost_no_more_trips(cloudlike,
     assert many[0] <= few[0] <= most
 
 
+@pytest.mark.parametrize("path", ["/api/jobs?tab=all", "/api/applications", "/api/emails", "/api/network", "/api/advance", "/api/status"])
+def test_a_page_that_only_shows_things_waits_for_no_lock(cloudlike, monkeypatch, path):
+    monkeypatch.setattr("app.cron.lock_user", lambda s, area: pytest.fail("a lock costs a trip, and waits behind a running job"))
+    assert cloudlike.get(path).status_code == 200
+
+
 def test_a_new_key_or_file_shows_on_the_very_next_page(cloudlike):
     assert cloudlike.get("/api/applications").json()["gmail"] is False
     secrets.set("gmail_address", "asha@example.com")

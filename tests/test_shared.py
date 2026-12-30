@@ -27,8 +27,10 @@ def _uid(email):
 
 
 @pytest.fixture
-def two(site):  # noqa: F811
+def two(site, monkeypatch):  # noqa: F811
     """The owner with three keys, and two made-up people."""
+    # Exercise legacy billing behavior separately from the private installation policy.
+    monkeypatch.setattr(shared, "ALLOW_LENDING", True)
     for k in ("anthropic_api_key", "openai_api_key", "theirstack_api_key", "gemini_api_key", "firecrawl_api_key", "hunter_api_key", "gmail_address", "github_token"):
         secrets.set(k, f"OWNER-{k}")
     o = _owner(site)

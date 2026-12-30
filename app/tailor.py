@@ -258,7 +258,7 @@ def base_bullets(settings) -> list[str]:
 
 def build_resume(s, settings, job_id: int, use_ai: bool = False) -> Document:
     job = s.get(Job, job_id)
-    bk = B.load()
+    bk = B.load(s)
     if not any(v.get("status") == "approved" for e in bk["entries"] for v in e.get("variants", [])):
         raise ValueError("The content bank has no approved bullets yet. Review the import queue in Resume Studio first.")
     a = analyze(job)
@@ -300,7 +300,7 @@ def finalize_resume(s, settings, doc_id: int, decisions: dict[str, str]) -> Docu
     """decisions: {variant_id: 'accept'|'reject'} for pending proposals. Re-renders with accepted rewrites and freezes."""
     d = s.get(Document, doc_id)
     meta = dict(d.meta)
-    bk = B.load()
+    bk = B.load(s)
     repl = {}
     for p in meta.get("proposals", []):
         if p["status"] != "pending":
@@ -315,12 +315,12 @@ def finalize_resume(s, settings, doc_id: int, decisions: dict[str, str]) -> Docu
         elif dec == "reject":
             p["status"] = "rejected"
             bk.setdefault("rejected_rewrites", []).append(p["proposed"])
-    B.save(bk)
+    B.save(bk, s)
     stem = Path(d.name).stem + "_final"
     out_pdf = Path(tempfile.mkdtemp()) / f"{stem}.pdf"
     a = meta["analysis"]
     # keep the same selection the owner reviewed: rebuild selection with replacements applied
-    bk_view = B.load()
+    bk_view = B.load(s)
     tex, checks, _ = fit_and_compile(bk_view, a, settings, repl, out_pdf)
     (documents.folder(d.application_id) / f"{stem}.tex").write_text(tex)
     data = out_pdf.read_bytes() if out_pdf.exists() else tex.encode()
@@ -346,7 +346,7 @@ def build_cover_letter(s, settings, job_id: int | None, source: dict | None = No
     job, src = s.get(Job, job_id) if job_id else None, source or {}
     company, title = (job.company.name, job.title) if job else (src.get("company") or "the company", src.get("title") or "the position")
     places, posting = list(dict.fromkeys(p for l in (job.locations or [] if job else []) if (p := geo.letter_place(l)))), max([(job.description or "") if job else "", src.get("jd") or ""], key=len)
-    bk = B.load()
+    bk = B.load(s)
     facts = "\n".join(f"[{e['title']}] " + B.entry_facts_text(e).replace("\n", " | ") for e in bk["entries"])[:9000]
     system = ("Write a one-page cover letter body (3-4 short paragraphs, max 320 words total) for the candidate. Use ONLY the facts "
               "provided; never invent employers, titles, metrics, tools or results. Plain professional Canadian English. No greeting "

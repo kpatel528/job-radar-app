@@ -310,6 +310,9 @@ def check(plan: dict, bk: dict, facts: dict, allowed: list[str]) -> tuple[dict, 
                            f"your fact calls {', '.join(sorted(hedged))} an estimate or projection")
                     fixes.append(f"{e['title']}: replaced a bullet with your original wording ({why}).")
                     text = next((c for c in cited if hedged & bankmod.numbers(c)), cited[0])
+                if text not in cited:
+                    fixes.append(f"{e['title']}: kept the approved source wording for an unverified rewrite.")
+                    text = cited[0]
                 bullets.append(_tense(latex.plain(text), "present" in (e.get("dates") or "").lower()))
             if bullets:
                 kept.append({"entry": e, "bullets": bullets})

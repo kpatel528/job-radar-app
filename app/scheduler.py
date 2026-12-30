@@ -2,6 +2,8 @@
 missed-run detection (never auto-runs a missed slot; it raises a prompt instead)."""
 from __future__ import annotations
 
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -94,14 +96,24 @@ def _write():
     chatgpt.hourly()
 
 
+def _look_again(s, every: float = 30) -> None:
+    """The scheduler waits by a clock that stands still while a Mac sleeps, so after a night it would go on waiting for the
+    minutes that were left. Looking at the real time twice a minute starts what is due soon after waking."""
+    while s.running:
+        s.wakeup()
+        time.sleep(every)
+
+
 def start_writer():
     """`./run.sh --live`: only the resumes made in advance, a few minutes after the site's own hourly check (when the database is
     awake anyway). The site does everything else, so nothing runs twice. A Mac that slept through it catches up when it wakes."""
     global sched
     if not sched:
         sched = BackgroundScheduler(timezone=str(TZ))
-        sched.add_job(_write, "cron", minute=12, id="writer", misfire_grace_time=3600, coalesce=True, max_instances=1)
+        sched.add_job(_write, "cron", minute=12, id="writer", misfire_grace_time=3600, coalesce=True, max_instances=1,
+                      next_run_time=datetime.now(TZ) + timedelta(seconds=30))  # once now, for what waited while this was off
         sched.start()
+        threading.Thread(target=_look_again, args=(sched,), daemon=True, name="writer-clock").start()
     return sched
 
 

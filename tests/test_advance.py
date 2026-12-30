@@ -42,16 +42,29 @@ def go(now=NOW, seconds=280):
 def test_only_fresh_jobs_from_the_apply_list_best_match_first(made):
     low = _job("Low Intern", "https://x.example/1", relevance=50, **FRESH)
     top = _job("Top Intern", "https://x.example/2", relevance=90, **FRESH)
-    day_only = _job("Date Only Intern", "https://x.example/3", relevance=40, posted_at=datetime(2026, 12, 23, tzinfo=timezone.utc), description=FULL)
+    _job("Date Only Intern", "https://x.example/3", relevance=40, posted_at=datetime(2026, 12, 23, tzinfo=timezone.utc), description=FULL)
     for i, kw in enumerate(({"posted_at": NOW - timedelta(hours=25)}, {"posted_at": None}, {"international": True}, {"dismissed": True}, {"eligibility": "no"},
                             {"auto_state": "applied"}, {"auto_resume_id": 7})):
         _job(f"Out {i}", f"https://x.example/out{i}", **{**FRESH, **kw})
     sent = _job("Sent Intern", "https://x.example/9", **FRESH)
     with db.session_scope() as s:
         s.add(Application(job_id=sent, stage="Applied", applied_at=NOW))
-    assert go() == {"built": 3, "no_text": 0, "failed": 0}
-    assert made == [top, low, day_only]
+    assert go() == {"built": 2, "no_text": 0, "failed": 0}
+    assert made == [top, low]  # a midnight stamp 41 hours ago is outside the window
     assert go() is None  # nothing is made twice
+
+
+def test_on_the_plan_a_job_found_lately_gets_one_whatever_its_date_says(monkeypatch):
+    late = _job("Date Only Intern", "https://x.example/1", relevance=90, posted_at=datetime(2026, 12, 23, tzinfo=timezone.utc), description=FULL)
+    undated = _job("Undated Intern", "https://x.example/2", relevance=80, posted_at=None, description=FULL)
+    old = _job("Old Intern", "https://x.example/3", relevance=99, **FRESH)
+    with db.session_scope() as s:
+        s.get(Job, late).first_seen_at = s.get(Job, undated).first_seen_at = NOW - timedelta(hours=20)
+        s.get(Job, old).first_seen_at = NOW - timedelta(days=4)
+    with db.session_scope() as s:
+        assert [j.id for j in advance.waiting(s, NOW)] == [old]  # each costs money: only what was posted in the last 24 hours
+        monkeypatch.setattr(advance.chatgpt, "keys_off", lambda settings=None: True)
+        assert [j.id for j in advance.waiting(s, NOW)] == [late, undated]
 
 
 def test_a_job_without_its_whole_description_is_tried_again_later(made):
@@ -112,6 +125,20 @@ def test_it_stops_when_time_or_money_runs_out(made, monkeypatch):
         raise HTTPException(422, "not one page")
     monkeypatch.setattr("app.autopilot.resume", bad)
     assert go()["failed"] == 3 and go(NOW + timedelta(hours=9)) is None  # never paid for again
+
+
+def test_a_mac_that_slept_starts_what_is_due_soon_after_waking():
+    from app import scheduler
+    looks = []
+
+    class Clock:
+        running = True
+
+        def wakeup(self):
+            looks.append(1)
+            self.running = len(looks) < 3
+    scheduler._look_again(Clock(), every=0)
+    assert len(looks) == 3
 
 
 def test_two_ticks_never_make_the_same_resume(made):

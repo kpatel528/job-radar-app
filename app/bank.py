@@ -34,16 +34,16 @@ def empty_bank() -> dict:
             "rejected_rewrites": [], "entries": []}
 
 
-def _read_raw() -> str | None:
+def _read_raw(s=None) -> str | None:
     from . import runtime, storage
     if runtime.db_storage():
-        raw = storage.get("bank.yaml")
+        raw = storage.get("bank.yaml", s)
         return raw.decode() if raw else None
     return BANK_PATH.read_text() if BANK_PATH.exists() else None
 
 
-def load() -> dict:
-    raw = _read_raw()
+def load(s=None) -> dict:
+    raw = _read_raw(s)
     if raw is None:
         return empty_bank()
     b = yaml.safe_load(raw) or {}
@@ -52,11 +52,11 @@ def load() -> dict:
     return base
 
 
-def save(bank: dict) -> None:
+def save(bank: dict, s=None) -> None:
     from . import runtime, storage
     text = yaml.safe_dump(bank, sort_keys=False, allow_unicode=True, width=140)
     if runtime.db_storage():
-        storage.put("bank.yaml", text.encode())
+        storage.put("bank.yaml", text.encode(), s)
         return
     BANK_DIR.mkdir(exist_ok=True)
     tmp = BANK_PATH.with_suffix(".tmp")
@@ -306,7 +306,7 @@ def regroup(s) -> None:
 
 def approve(s, cand_id: int, text: str | None = None, entry_id: str | None = None) -> None:
     c = s.get(BankCandidate, cand_id)
-    bank = load()
+    bank = load(s)
     entry = next((e for e in bank["entries"] if e["id"] == (entry_id if entry_id is not None else c.entry_id)), None)
     if entry is None:
         raise ValueError("Pick which experience/project this bullet belongs to")
@@ -316,7 +316,7 @@ def approve(s, cand_id: int, text: str | None = None, entry_id: str | None = Non
     vid = f"{entry['id']}-{len(entry.get('variants', [])) + 1}"
     entry.setdefault("variants", []).append({"id": vid, "text": final, "tags": tags_for(final), "status": "approved",
                                              "source": c.source})
-    save(bank)
+    save(bank, s)
     c.status, c.entry_id = "approved", entry["id"]
     # siblings in the same near-duplicate group are resolved by this choice
     for sib in s.execute(select(BankCandidate).where(BankCandidate.group_key == c.group_key, BankCandidate.status == "pending",

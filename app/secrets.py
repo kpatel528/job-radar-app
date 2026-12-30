@@ -89,7 +89,7 @@ def get(name: str) -> str | None:
     from . import shared, tenancy
     if shared.lends(name):
         with tenancy.acting_as(tenancy.OWNER):
-            return stored(name)
+            return own(name)
     return None
 
 

@@ -92,7 +92,7 @@ def parse_simple(text: str) -> dict:
     remote_only = bool(re.search(r"remote[- ]only|only remote|fully remote|100% remote", t))
     return normalize({"levels": levels, "title_terms": roles, "countries": countries, "workplace": workplace,
                       "remote_only": remote_only,
-                      "exclude": exclude, "summary": "Parsed without AI (add an Anthropic key for smarter parsing)."})
+                      "exclude": exclude, "summary": "Parsed locally. Check your saved filters."})
 
 
 def parse(s, settings, text: str) -> tuple[dict, str]:

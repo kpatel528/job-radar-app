@@ -2,6 +2,7 @@
 # Start Job Radar automatically at login (LaunchAgent). Undo with: scripts/install_login_item.sh --remove
 # With --live it works on your live site's data and writes with your ChatGPT plan (see run.sh).
 set -e
+umask 077
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PLIST="$HOME/Library/LaunchAgents/com.jobradar.app.plist"
 if [[ "$1" == "--remove" ]]; then
@@ -9,6 +10,9 @@ if [[ "$1" == "--remove" ]]; then
 fi
 LIVE=""; [[ "$1" == "--live" ]] && LIVE="<string>--live</string>"
 mkdir -p "$DIR/data"
+[[ ! -L "$DIR/data/server.log" ]] || exit 1
+touch "$DIR/data/server.log"
+chmod 600 "$DIR/data/server.log"
 cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

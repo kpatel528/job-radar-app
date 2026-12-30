@@ -70,6 +70,14 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
+      - name: Synthetic Network flow
+        if: matrix.db == 'sqlite'
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          "$NODE_PATH/.bin/playwright" install --with-deps chromium --only-shell
+          node tests/browser_network.cjs
+          node tests/browser_posted.cjs
       - name: Run tests with coverage
         env:
           TEST_DATABASE_URL: ${{ matrix.db == 'postgres' && 'postgresql+psycopg://test:test@localhost:5432/test' || '' }}

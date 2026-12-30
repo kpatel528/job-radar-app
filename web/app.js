@@ -27,7 +27,31 @@ function ago(iso) {
 const TRACK = { A: "Quant", B: "SWE / Data", C: "IT", null: "—" };
 const ELIG = { ok: "Eligible", unclear: "Check eligibility", no: "Not eligible" };
 const VIEW = (() => { try { return JSON.parse(localStorage.getItem("jr.view") || "{}"); } catch { return {}; } })(); // the Jobs filters, remembered on this device
-const saveView = () => localStorage.setItem("jr.view", JSON.stringify({ tab: state.tab, kind: state.kind, onlyNew: state.onlyNew, showInelig: state.showInelig, hideApplied: state.hideApplied, posted: state.posted, sort: state.sort }));
+const viewNow = () => ({ tab: state.tab, kind: state.kind, onlyNew: state.onlyNew, showInelig: state.showInelig, hideApplied: !!state.hideApplied, posted: state.posted, sort: state.sort });
+// The filters and the theme are also kept with the account, so the Mac and the website open the same way.
+const shared = { known: "", theme: null };
+const shareView = () => {
+  const v = { ...viewNow(), theme: shared.theme }, text = JSON.stringify(v);
+  if (text === shared.known) return;
+  shared.known = text;
+  post("/api/view", v).catch(() => { shared.known = ""; }); // sent again with the next change
+};
+const saveView = () => { localStorage.setItem("jr.view", JSON.stringify(viewNow())); shareView(); };
+// What the account has wins. Until it has anything, the filters this browser remembers are sent.
+async function loadView() {
+  const asked = shared.known, v = (state.me = await api("/api/me")).view;
+  if (shared.known !== asked) return false; // changed here meanwhile
+  const before = JSON.stringify(viewNow());
+  if (v) {
+    for (const k of Object.keys(viewNow())) if (k in v) state[k] = v[k];
+    shared.theme = v.theme || null;
+    if (v.theme && v.theme !== document.documentElement.dataset.theme) setTheme(v.theme);
+  }
+  shared.known = JSON.stringify({ ...viewNow(), theme: shared.theme });
+  localStorage.setItem("jr.view", JSON.stringify(viewNow()));
+  if (!v && Object.keys(VIEW).length) { shared.known = ""; shareView(); }
+  return JSON.stringify(viewNow()) !== before;
+}
 const state = { tab: "top", kind: "", onlyNew: true, showInelig: false, hideApplied: false, posted: "", sort: "best", ...VIEW, q: "", undo: [], pipeView: "list", pipeGroup: "All", pipeSort: "recent", pipeQ: "", settingsTab: "keys", kIdx: -1, status: null };
 
 // ---------------- icons (24px stroke) ----------------
@@ -69,13 +93,12 @@ const DO = {
   netFind: () => netFind(),
   netMore: (d) => netMore(d.a),
   netView: (d) => { state.netView = d.a; return netDraw(); },
-  netKind: (d) => { netPerson(d.a).show = d.b; return netDraw(); },
+  netSelect: d => { state.netActive = N(d.a); netDraw(); document.getElementById("np" + d.a)?.scrollIntoView({ block: "nearest" }); },
   netCopy: (d) => netCopy(N(d.a), d.b),
   netStatus: (d) => netStatus(N(d.a), d.b),
   netHunter: (d, el) => netHunter(N(d.a), el),
   netAddress: () => netAddress(),
   netAdd: (d) => netAdd(null, d.a ? { company: d.a, website: d.b } : {}),
-  netSearch: (d) => netSearch(d.a),
   netSite: () => netSearch(state.netCo.name, $("#ncSite").value),
   netClose: () => { state.netCo = null; state.netQ = ""; return netDraw(); },
   netChoose: (d, el) => netChoose(N(d.a), el),
@@ -99,7 +122,7 @@ const DO = {
   netLetGo: (d) => netLetGo(N(d.a)),
   netReplies: (d, el) => netReplies(el),
   netEmail: (d) => netEmail(N(d.a), d.b === "remove"),
-  netEdit: async (d) => { const p = netPerson(d.a); await p.saving; p.edit = !p.edit; return netDraw(); },
+  netEdit: async (d) => { const p = netPerson(d.a); await p.saving; if (p.saveError) return toast(p.saveError, "err"); p.edit = !p.edit; return netDraw(); },
   runNow: () => runNow(),
   tour: () => tour(),
   facts: () => { studio.tab = "facts"; studio.cur = null; location.hash = "#studio"; },
@@ -308,9 +331,9 @@ const TYPES = { internship: "Internship", fulltime: "Full-time", parttime: "Part
 const initials = (n) => esc((n || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase());
 // How long a posting has been up decides what to read first, so the "Newest" order groups by it.
 const AGES = [[6, "Last 6 hours"], [24, "Last 24 hours"], [72, "Last 3 days"], [168, "This week"], [Infinity, "Older"]];
-// Many sites give a date and no time, which arrives as midnight UTC. It counts as the end of that day, the same rule the "posted" filter uses.
+// Many sites give a date and no time, which arrives as midnight UTC. Use that timestamp consistently with the posted filter.
 const dateOnly = (iso) => /T00:00:00(\.0+)?(Z|\+00:00)$/.test(iso || "");
-const hoursUp = (j) => { const t = j.posted_at || j.first_seen_at, h = (Date.now() - new Date(t)) / 36e5; return dateOnly(t) ? Math.max(6.01, h - 24) : h; }; // its hour isn't known, so never "Last 6 hours"
+const hoursUp = (j) => { const t = j.posted_at || j.first_seen_at, h = (Date.now() - new Date(t)) / 36e5; return dateOnly(t) ? Math.max(6.01, h) : h; }; // its hour isn't known, so never "Last 6 hours"
 const dayOf = (iso) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "UTC", month: "short", day: "numeric" });
 const upText = (iso) => (dateOnly(iso) ? dayOf(iso) : ago(iso)), upFull = (iso) => (dateOnly(iso) ? dayOf(iso) : fmtDate(iso));
 const ageAt = (j) => { const h = hoursUp(j); return AGES.findIndex(([n]) => h <= n); };
@@ -504,23 +527,29 @@ function noJobs(res) {
   if (state.tab === "top") return empty("No top picks from the latest search", "Top picks are the best matches you're eligible for, posted in the last 24 hours. Searches run twice a day.", `<button class="primary" data-do="runNow">Run search now</button>${all}`);
   return empty("No jobs in this tab yet", "They appear here as searches find them.", all);
 }
+// The posted filter is a number of days from the list ("3"), or your own range: "36h" or "5d".
+const POSTED = [["1", "Last 24 hours"], ["2", "Last 2 days"], ["3", "Last 3 days"], ["7", "Last 7 days"], ["14", "Last 14 days"], ["30", "Last 30 days"]];
+const postedOwn = (v) => /^([1-9]\d{0,3})([hd])$/.exec(v || "");
+const postedParam = (v) => { const own = postedOwn(v); return own ? { posted_hours: own[1] * (own[2] === "h" ? 1 : 24) } : { posted_days: POSTED.some(([d]) => d === v) ? v : 0 }; };
 async function pageJobs() {
   saveView();
   const ask = (state.asked = Symbol("jobs"));
   const view = [state.tab, state.kind, state.q, state.onlyNew, state.showInelig, state.hideApplied, state.posted, state.sort].join("|");
   if (state.jobsView !== view) Object.assign(state, { jobsView: view, jobsShown: 100 }); // a different list starts again from the top
-  const params = new URLSearchParams({ limit: Math.min(500, state.jobsShown), tab: state.tab, kind: state.kind, q: state.q, only_new: state.onlyNew, show_ineligible: state.showInelig, hide_applied: !!state.hideApplied, posted_days: state.posted || 0, sort: state.sort });
+  const params = new URLSearchParams({ limit: Math.min(500, state.jobsShown), tab: state.tab, kind: state.kind, q: state.q, only_new: state.onlyNew, show_ineligible: state.showInelig, hide_applied: !!state.hideApplied, ...postedParam(state.posted), sort: state.sort });
   const res = await api("/api/jobs?" + params);
   if (state.asked !== ask || state.lastPage !== "jobs") return; // a later choice, or another page, has taken over
-  const typing = document.activeElement?.id === "fQ", keep = $(".jrow.kfocus")?.dataset.id, total = res.counts?.[state.tab] ?? res.jobs.length;
+  const focused = document.activeElement?.id, typing = ["fQ", "fOwnN"].includes(focused) ? focused : "", own = postedOwn(state.posted), keep = $(".jrow.kfocus")?.dataset.id, total = res.counts?.[state.tab] ?? res.jobs.length;
   $("#main").innerHTML = `
     ${pageHead("Jobs", `${total} ${total === 1 ? "job" : "jobs"}${res.hidden_ineligible ? `, ${res.hidden_ineligible} you're not eligible for hidden` : ""}${res.hidden_applied ? `, ${res.hidden_applied} already applied hidden` : ""}`, `<button class="ghost sm keys-btn" data-do="shortcuts">Keyboard shortcuts <span class="kbd">?</span></button>`)}
+    <div id="writerStatus" class="small muted" role="status"></div>
     <div class="tabs" role="tablist" aria-label="Kind of job">${TABS.filter(([k]) => k !== "sheet" || res.counts?.sheet || state.tab === k).map(([k, l]) => `<button role="tab" aria-selected="${state.tab === k}" class="${state.tab === k ? "on" : ""}" data-tab="${k}">${l}<span class="count">${res.counts?.[k] ?? ""}</span></button>`).join("")}</div>
     <div class="filters">
       <input id="fQ" type="search" placeholder="Title, company or description" aria-label="Filter jobs" value="${esc(state.q)}">
       <select id="fSort" aria-label="Order"><option value="best">Best match first</option><option value="newest" ${state.sort === "newest" ? "selected" : ""}>Newest first</option></select>
       <select id="fKind" aria-label="Job type"><option value="">All types</option>${Object.entries(TYPES).map(([k, l]) => `<option value="${k}" ${state.kind === k ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <select id="fPosted" aria-label="Posted within"><option value="">Posted any time</option>${[["1", "Last 24 hours"], ["3", "Last 3 days"], ["7", "Last 7 days"], ["14", "Last 14 days"], ["30", "Last 30 days"]].map(([v, l]) => `<option value="${v}" ${state.posted === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <select id="fPosted" aria-label="Posted within"><option value="">Posted any time</option>${POSTED.map(([v, l]) => `<option value="${v}" ${state.posted === v ? "selected" : ""}>${l}</option>`).join("")}<option value="own" ${own ? "selected" : ""}>Choose hours or days…</option></select>
+      ${own ? `<span class="own">Last <input id="fOwnN" type="text" inputmode="numeric" maxlength="4" aria-label="How many hours or days" value="${own[1]}"><select id="fOwnUnit" aria-label="Hours or days"><option value="h">hours</option><option value="d" ${own[2] === "d" ? "selected" : ""}>days</option></select></span>` : ""}
       <label class="check"><input type="checkbox" id="fNew" ${state.onlyNew ? "checked" : ""}> New only</label>
       <label class="check"><input type="checkbox" id="fInel" ${state.showInelig ? "checked" : ""}> Show ineligible</label>
       <label class="check"><input type="checkbox" id="fApplied" ${state.hideApplied ? "checked" : ""}> Hide applied</label>
@@ -531,19 +560,38 @@ async function pageJobs() {
   $$("[data-tab]").forEach((b) => b.addEventListener("click", () => { state.kIdx = -1; closeDrawer(); set({ tab: b.dataset.tab }); }));
   $("#fKind").onchange = (e) => set({ kind: e.target.value });
   $("#fSort").onchange = (e) => set({ sort: e.target.value });
-  $("#fPosted").onchange = (e) => set({ posted: e.target.value, ...(e.target.value ? { onlyNew: false } : {}) });
+  $("#fPosted").onchange = async (e) => {
+    const v = e.target.value;
+    await set({ posted: v === "own" ? "12h" : v, ...(v ? { onlyNew: false } : {}) });
+    if (v === "own") $("#fOwnN")?.select();
+  };
+  if (own) {
+    let hold; const box = $("#fOwnN"), unit = $("#fOwnUnit");
+    const apply = () => {
+      clearTimeout(hold);
+      const v = box.value.trim() + unit.value, ok = !!postedOwn(v);
+      box.setAttribute("aria-invalid", !ok); box.title = ok ? "" : "Use a whole number, 1 or more";
+      if (ok && v !== state.posted && box.isConnected) set({ posted: v });
+    };
+    box.oninput = () => { clearTimeout(hold); hold = setTimeout(apply, 500); };
+    box.onchange = unit.onchange = apply;
+  }
   $("#fNew").onchange = (e) => set({ onlyNew: e.target.checked });
   $("#fApplied").onchange = (e) => set({ hideApplied: e.target.checked });
   $("#fInel").onchange = (e) => set({ showInelig: e.target.checked });
   let wait; const q = $("#fQ");
   q.oninput = () => { clearTimeout(wait); wait = setTimeout(() => { $("#gsearch").value = q.value.trim(); set({ q: q.value.trim() }); }, 300); };
-  if (typing) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+  if (typing && $("#" + typing)) { const box = $("#" + typing); box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
   $$("[data-set]").forEach((b) => (b.onclick = () => {
     const [k, v = ""] = b.dataset.set.split(":");
     if (k === "clear") { $("#gsearch").value = ""; return set({ q: "", kind: "", posted: "" }); }
     return set({ [k]: ["onlyNew", "hideApplied"].includes(k) ? !!v : v });
   }));
   bindJobRows($("#main"), pageJobs);
+  const writerStatus = $("#writerStatus");
+  api("/api/advance").then(r => {
+    if (writerStatus?.isConnected && r.on) writerStatus.textContent = `${r.waiting} résumés waiting · ${r.today.failed} failed today. Keep Job Radar open on this Mac for plan-based writing.`;
+  }).catch(() => {});
   const more = (on) => { $("#more").innerHTML = on ? `<button>Show more jobs</button>` : ""; if (on) $("#more button").onclick = nextJobs; };
   const nextJobs = async (e) => {
     const b = e.target; b.disabled = true; b.textContent = "Loading…";
@@ -756,42 +804,50 @@ const mailLink = (d) => {
 };
 
 // ---------------- Network ----------------
-const NET_VIEWS = [["near", "Near me"], ["remote", "Remote"], ["contacted", "Contacted"], ["events", "Events"], ["results", "Results"]];
-const NET_GOAL = {
-  near: "Goal: meet in person. One person per company. Write to a team lead or engineer, ask for 15 minutes near their office, and show something you've already built.",
-  remote: "Goal: advice or a referral, not a meeting. Ask one question they can answer in two lines.",
-  events: "Goal: meet people in person, then write to them the next day. One or two events a month is plenty.",
-  results: "What happened to the messages you sent, and which kind gets more replies.",
-  contacted: "Follow up after about five days, at most twice. After a no, that person never comes back to your list.",
-};
 const netPerson = (id) => state.net.people.find((p) => p.id === N(id));
-const netIn = (v, p) => (v === "contacted" ? p.status !== "new" : p.status === "new" && p.mode === v);
+const eligibleRecipient = (p) => !p.wrote && !p.refuses && !/\b(?:c\.?\s*e\.?\s*o|chief executive|pdg)\b/i.test(p.role || "");
 async function pageNetwork() {
-  state.net = await api("/api/network");
-  state.net.people.sort((a, b) => netDue(b) - netDue(a)); // the ones to follow up first
+  const request = state.networkRequest = Symbol();
+  const response = await api("/api/network");
+  if (request !== state.networkRequest) return;
+  if (location.hash !== "#network") return;
+  state.net = response;
   state.netView ||= "near";
   netDraw();
-  if (!state.ideas) ideasLoad();
 }
 function netDraw() {
-  const d = state.net, v = state.netView, list = d.people.filter((p) => netIn(v, p)), side = v === "events" || v === "results", any = d.found_at || d.people.length || side || d.at;
-  const busy = BG.tasks.some((t) => t.kind === "network" && t.status === "running"), typing = document.activeElement?.id === "ncName";
-  const waiting = d.companies[v] || 0;
-  const more = v === "contacted" || side ? "" : `<button data-do="netMore" data-a="${v}" ${busy || !d.left_today || !waiting ? "disabled" : ""}>Find ${Math.min(5, d.left_today) || 5} more</button>`;
-  $("#main").innerHTML = pageHead("Network", "People to write to, events to meet them at, and what works. Nothing is sent until you press Send.", any && !side ? `<button class="ghost" data-do="netAddress">Email ending</button><button data-do="netAdd">Add someone I found</button>${more}` : "") +
-    (any ? `<div class="tabs">${NET_VIEWS.map(([k, l]) => `<button data-do="netView" data-a="${k}" aria-pressed="${v === k}" class="${v === k ? "on" : ""}">${l}${k === "results" ? "" : `<span class="count">${k === "events" ? d.events.filter((e) => !e.past).length : d.people.filter((p) => netIn(k, p)).length}</span>`}</button>`).join("")}</div>
-      <p class="small muted netgoal">${NET_GOAL[v]}${v === "contacted" && d.gmail ? ` ${d.replies_at ? `Replies checked ${ago(d.replies_at)}.` : ""} <button class="sm ghost" data-do="netReplies">Check for replies</button>` : ""}</p>${v === "contacted" && d.replies_error ? `<div class="banner">${esc(d.replies_error)}</div>` : ""}${busy ? `<div class="banner">Reading company websites. This takes about a minute; you can leave this page.</div>` : ""}
-      ${side || v === "contacted" ? "" : netSearchBox() + (any ? ideasBox(busy) : "") + finderBox()}
-      ${v === "events" ? evList(d) : v === "results" ? netResults(d.results) : `${list.length ? `<div class="jlist">${list.map(v === "contacted" ? netSentRow : netRow).join("")}</div>` : v === "contacted" ? empty("Nobody contacted yet", "Send a letter, or copy it and press I sent it.")
-        : empty("Nobody new here", !d.left_today ? `You've had ${d.limit} new people today, the daily limit.` : waiting ? "Press Find more, or wait for tomorrow morning." : "No companies left to check. Press Refresh companies.")}
-      <p class="small muted netfoot">${waiting ? `${waiting} more companies to check${v === "near" ? " in and around Toronto" : ""}. ` : ""}${d.found_at ? `List refreshed ${ago(d.found_at)}. ` : ""}<button class="sm ghost" data-do="netFind" ${busy ? "disabled" : ""}>Refresh companies</button><br>
-      Company lists: open data from Mississauga, York Region, Brampton and Durham Region, startups from the University of Toronto and Y Combinator, Wikidata, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, Hacker News hiring posts, and employers in your Job Radar.</p>`}`
-      : `<div class="empty"><b>${busy ? "Finding companies" : "Find companies to write to"}</b>${busy ? "This takes about a minute." : "Job Radar reads the business lists of Mississauga, York Region, Brampton and Durham Region, Toronto startup directories, public hiring posts, and the employers you already have."}
-         <div class="actionbar"><button class="primary" data-do="netFind" ${busy ? "disabled" : ""}>Find companies</button><button data-do="netAdd">Add someone I found</button><button data-do="netView" data-a="events">See events near you</button></div></div>${netSearchBox()}${finderBox()}`);
-  netSearchWire(typing); finderWire(); ideasWire();
-  const tabs = $("#main .tabs"), on = tabs && $(".on", tabs);
-  if (on) tabs.scrollLeft = on.offsetLeft - tabs.offsetLeft - 40; // on a phone the open tab stays in view
-  $$("#main .ndraft [data-f]").forEach((el) => (el.onchange = () => netSave(el)));
+  const d = state.net, v = state.netView, inbox = ["near", "remote"].includes(v);
+  const typing = document.activeElement?.id === "ncName";
+  const busy = BG.tasks.some(t => t.kind === "network" && t.status === "running");
+  const all = d.people.filter(p => p.status === "new" && eligibleRecipient(p))
+    .sort((a,b) => Number(!!b.email) - Number(!!a.email) || Number(a.kind === "inbox") - Number(b.kind === "inbox"));
+  const seen = new Set();
+  const selected = all.find(p => p.id === state.netActive);
+  const list = all.filter(p => (!selected || selected.company !== p.company || selected === p) && !seen.has(p.company) && seen.add(p.company));
+  const ready = list.filter(p => p.email), missing = list.filter(p => !p.email);
+  const active = list.find(p => p.id === state.netActive) || list[0];
+  const sent = d.people.filter(p => p.status !== "new").sort((a,b) => netDue(b) - netDue(a));
+  const tab = (key, label) => `<button data-do="netView" data-a="${key}" aria-pressed="${key === v || (key === "near" && inbox)}" class="${key === v || (key === "near" && inbox) ? "on" : ""}">${label}</button>`;
+  const item = p => `<button class="recipient" data-do="netSelect" data-a="${p.id}" aria-pressed="${active?.id === p.id}"><b>${esc(p.name || p.company)}</b><span>${esc([p.role, p.company].filter(Boolean).join(" · "))}</span></button>`;
+  const tools = `<details class="net-tools"><summary>More options</summary><div class="actionbar"><button data-do="netAdd">Add contact</button><button data-do="netAddress">Email signature</button><button data-do="netFind" ${busy ? "disabled" : ""}>Refresh companies</button><button data-do="netMore" data-a="${inbox ? v : "near"}" ${busy || !d.left_today ? "disabled" : ""}>Find more contacts</button></div></details>`;
+  $("#main").innerHTML = `<div class="outreach">
+    ${pageHead("Network", "Review your email before sending.", tools)}
+    <div class="tabs">${tab("near","Drafts")}${tab("contacted","Contacted")}${tab("events","Events")}${tab("results","Results")}</div>
+    ${busy ? '<p role="status">Looking for contacts…</p>' : ""}
+    ${inbox ? `<div class="discover">${netSearchBox()}${finderBox()}</div>
+      ${active ? `<label class="mobile-picker">Drafts<select id="mobileRecipient">${list.map(p => `<option value="${p.id}" ${active.id === p.id ? "selected" : ""}>${esc(p.name || p.company)} · ${esc(p.email ? p.company : "Needs email")}</option>`).join("")}</select></label><div class="mail-grid"><aside class="recipients" aria-label="Recipients">
+        <h2>Ready to email <span>${ready.length}</span></h2>${ready.map(item).join("")}
+        ${missing.length ? `<details ${!active.email ? "open" : ""}><summary>Needs an email · ${missing.length}</summary>${missing.map(item).join("")}</details>` : ""}
+        </aside>${netRow(active)}</div>` : empty("No drafts yet","Search for a company above or add a contact in More options.")}` :
+      v === "events" ? evList(d) : v === "results" ? netResults(d.results) :
+      `<div class="actionbar">${d.gmail ? '<button data-do="netReplies">Check for replies</button>' : ""}${d.replies_at ? ago(d.replies_at) : ""}</div>${d.replies_error ? `<p role="alert">${esc(d.replies_error)}</p>` : ""}${sent.length ? sent.map(netSentRow).join("") : empty("Nobody contacted yet","Sent messages will appear here.")}`}
+  </div>`;
+  netSearchWire(typing); finderWire();
+  if ($("#mobileRecipient")) $("#mobileRecipient").onchange = e => { state.netActive = N(e.target.value); netDraw(); $("#mobileRecipient").focus(); };
+  $$("#main .ndraft [data-f]").forEach(el => {
+    el.oninput = () => { netPerson(el.dataset.id).message[el.dataset.f] = el.value; };
+    el.onchange = () => netSave(el);
+  });
 }
 // ---- one company you name: who is there, best reader first ----
 function netSearchBox() {
@@ -807,6 +863,7 @@ const NET_STATE = {
   closed: "Their website doesn't allow automatic reading, so Job Radar left it alone. Look for someone on LinkedIn instead.",
 };
 function netCompany(c) {
+  c = { ...c, people: (c.refuses || c.wrote ? [] : c.people).filter(eligibleRecipient).sort((a,b) => Number(!!b.email) - Number(!!a.email)) };
   const site = c.website ? c.website.replace(/^https?:\/\/(www\.)?|\/$/g, "") : "", named = c.people.filter((p) => p.kind !== "inbox");
   const row = (p) => `<div class="nopt"><div><div class="t">${esc(p.name || "Company inbox")} <span class="badge ${["poster", "lead", "engineer", "recruiter"].includes(p.reader) ? "b-ok" : p.reader === "top" ? "b-no" : ""}">${esc(p.label)}</span></div>
       <div class="small">${p.role && p.kind !== "inbox" ? `${esc(p.role)}. ` : ""}<span class="muted">${esc(p.why)}</span>${p.linkedin ? ` <a href="${esc(p.linkedin)}" target="_blank" rel="noopener">LinkedIn profile</a>` : ""}</div>
@@ -815,7 +872,7 @@ function netCompany(c) {
   return `<section class="card ncard" aria-label="People at ${esc(c.name)}"><div class="nchead"><div><h2>${esc(c.name)}</h2><p class="small muted">${site ? `<a href="${esc(c.website)}" target="_blank" rel="noopener">${esc(site)}</a>` : "No website yet"}${c.town ? `, ${esc(c.town)}` : ""}${c.guessed ? ". Found by name, so check it's the right company." : ""}</p><p class="small">${netLi(c.linkedin, c.linkedin_page)}</p></div>
       <button class="ghost" data-do="netClose">Close</button></div>
     ${c.about ? `<p class="small">${esc(c.about)}</p>` : ""}
-    ${c.refuses ? `<div class="banner">Their site says no unsolicited messages, so no emails are shown. A LinkedIn note is still fine.</div>` : ""}
+    ${c.refuses ? `<div class="banner">Their site says no unsolicited messages, so no emails are shown. Choose another company.</div>` : ""}
     ${c.wrote ? `<div class="banner">You already wrote to ${esc(c.wrote.name)} here${c.wrote.on ? ` on ${netDay(c.wrote.on)}` : ""}. Wait for an answer before you write to someone else.</div>` : ""}
     ${NET_STATE[c.state] ? `<p class="why">${NET_STATE[c.state]}</p>` : ""}
     ${c.staff_note ? `<p class="why">${esc(c.staff_note)}</p>` : ""}
@@ -823,8 +880,6 @@ function netCompany(c) {
     ${!NET_STATE[c.state] && !named.some((p) => p.reader !== "top") ? `<p class="why">${named.length ? "Only people at the top were found." : "Nobody to write to was found."} Look for a manager or engineer on LinkedIn instead.</p>` : ""}
     ${state.net.hunter && !c.refuses ? `<p><button data-do="netAskHunter" data-a="${c.id}">Ask Hunter for published emails</button> <span class="small muted">Uses 1 credit if it finds any.</span></p>` : c.refuses ? "" : `<p class="small">Most websites don't name their managers. A free Hunter key (50 lookups a month) lists people whose work email is published. <button class="sm" data-do="go" data-a="#settings" data-b="keys">Add a Hunter key</button></p>`}
     ${c.refuses ? "" : `<p><button data-do="finderOpen" data-a="${esc(c.website ? site.split("/")[0] : c.name)}">Search their staff with Firecrawl</button></p>`}
-    <h3>Find someone on LinkedIn</h3><p class="small">Open a search, choose a person, then add their name and position here.</p>
-    <div class="nlinks">${c.titles.map((t) => `<a class="btn sm" href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.title)} ${icon("ext", 13)}</a>`).join("")}</div>
     <p><button class="${c.people.length ? "" : "primary"}" data-do="netAdd" data-a="${esc(c.name)}" data-b="${esc(c.website || "")}">Add the person I found</button></p>
     <details ${c.state === "nosite" || c.state === "gone" ? "open" : ""}><summary class="small">${site ? "Wrong website?" : "Add their website"}</summary><div class="nfind"><input id="ncSite" aria-label="Website of ${esc(c.name)}" placeholder="company.com" value="${esc(site)}"><button data-do="netSite">Read this one</button></div></details></section>`;
 }
@@ -858,9 +913,10 @@ async function netChoose(id, el) {
   const p = state.netCo.people.find((x) => x.id === id), mode = $("#ncMode").value;
   el.disabled = true;
   try {
-    await writeTo([p], mode, (t) => (el.textContent = t));
+    const issue = await writeTo([p], mode, (t) => (el.textContent = t));
+    if (issue) toast(issue, "err");
     Object.assign(p, { listed: true, status: "new" }); state.netView = mode;
-    toast(p.email ? "The letter is ready, below" : "A LinkedIn note is ready, below", "ok");
+    state.netActive = id; state.netCo = null; toast(p.email ? "Draft ready" : "Draft saved. Find a work email to send it.", "ok");
     if (netHere()) { await pageNetwork(); $(`#np${id}`)?.scrollIntoView({ block: "start" }); }
   } catch (e) { toast(e.message, "err"); el.disabled = false; el.textContent = "Write to them"; }
 }
@@ -946,11 +1002,12 @@ const FOUND_NOTE = "Found by Firecrawl, not on a public page";
 const LEVELS = [["", "Any"], ["manager", "Manager"], ["senior", "Senior"], ["head", "Head"], ["director", "Director"], ["vp", "VP"], ["entry", "Entry level"]];
 const finder = () => (state.finder ||= { q: { company: "", position: "Engineering manager", city: "", seniority: "", limit: 10 }, rows: [], cursor: "", saved: null, open: false, busy: "" });
 function finderRow(p) {
+  if (!eligibleRecipient(p)) return "";
   const f = finder(), gone = ["sent", "replied", "bounced"].includes(p.status), wait = f.busy ? "disabled" : "";
   return `<div class="nopt"><div><div class="t">${esc(p.name)} <span class="badge ${["lead", "engineer", "recruiter"].includes(p.reader) ? "b-ok" : p.reader === "top" ? "b-no" : ""}">${esc(p.label)}</span></div>
       <div class="small">${esc([p.role, p.company, p.place].filter(Boolean).join(", "))}${p.linkedin ? ` <a href="${esc(p.linkedin)}" target="_blank" rel="noopener">LinkedIn profile</a>` : ""}</div>
       <div class="small">${p.email ? `${esc(p.email)} <span class="muted">${p.via ? (p.verified ? "Verified" : "Not verified") : ""}</span>` : `<span class="muted">${p.refuses ? "Their site says no unsolicited messages" : p.none ? "No email found" : ""}</span>`}</div>
-      ${p.wrote && !gone ? `<div class="small muted">You already wrote to ${esc(p.wrote.name)} here. One person per company works best.</div>` : ""}</div>
+      ${p.wrote && !gone ? `<div class="small muted">You already wrote to ${esc(p.wrote.name)} here. One recipient per company.</div>` : ""}</div>
     <div class="nacts">${gone ? `<span class="small muted">Already contacted</span>` : p.status === "no" ? `<span class="small muted">Said no</span>` : `${p.email || p.refuses ? "" : `<button data-do="finderMail" data-a="${p.id}" ${wait}>${p.none ? "Try again" : "Find email"}</button>`}${p.listed ? `<span class="small muted">On your list</span>` : `<button class="${p.wrote || p.reader === "top" ? "" : "primary"}" data-do="finderWrite" data-a="${p.id}" ${wait}>Write to them</button>`}`}</div></div>`;
 }
 function finderBox() {
@@ -1019,9 +1076,12 @@ async function finderWrite(id, el) {
   const mode = state.netView === "remote" ? "remote" : "near";
   f.busy = "write"; el.disabled = true; el.textContent = "Writing…";
   try {
-    await post(`/api/network/${id}/choose`, { mode });
+    const person = [...f.rows, ...(f.saved || [])].find(p => p.id === id);
+    if (!person || !eligibleRecipient(person)) throw new Error("Choose an eligible contact first.");
+    const issue = await writeTo([person], mode, text => (el.textContent = text));
+    if (issue) toast(issue, "err");
     for (const p of [...f.rows, ...(f.saved || [])]) if (p.id === id) Object.assign(p, { listed: true, status: "new" });
-    toast("The draft is ready, below", "ok"); f.busy = "";
+    state.netActive = id; f.open = false; toast("Draft ready", "ok"); f.busy = "";
     if (netHere()) { await pageNetwork(); $(`#np${id}`)?.scrollIntoView({ block: "start" }); }
   } catch (e) { f.busy = ""; toast(e.message, "err"); if (netHere()) netDraw(); }
 }
@@ -1032,54 +1092,51 @@ function netWho(p) {
   return `<div class="t">${esc(name)}</div><div class="small">${p.role && p.role !== name ? `${esc(p.role)}, ` : ""}${site}${p.town && p.town !== "Remote" ? `, ${esc(p.town)}` : ""}</div><div class="small">${netLi(p.company_linkedin, p.company_page)}</div>`;
 }
 function netRow(p) {
-  const m = p.message, canMail = p.email && !p.refuses, show = p.show || (canMail ? "email" : "note"), words = (show === "email" ? m.email : m.note).trim();
-  const src = p.source_url && /^https?:/.test(p.source_url) ? `<a href="${esc(p.source_url)}" target="_blank" rel="noopener">where it's published</a>` : "";
-  return `<article class="nrow" id="np${p.id}"><div class="nwho">${netWho(p)}
-      ${p.wrote ? `<p class="small why">You already wrote to ${esc(p.wrote.name)} at this company${p.wrote.on ? ` on ${netDay(p.wrote.on)}` : ""}.</p>` : ""}
-      ${p.rarely ? `<p class="small why">People at the top rarely answer. Someone closer to the team is a better bet.</p>` : ""}
-      <p class="small"><button class="sm" data-do="netSearch" data-a="${esc(p.company)}">Find someone else there</button></p>
-      <ul class="small nwhy">${p.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
-      ${p.about ? `<p class="small muted nabout">${esc(p.about.slice(0, 220))}</p>` : ""}
-      ${canMail ? `<p class="small">${esc(p.email)} <button class="sm ghost" data-do="netCopy" data-a="${p.id}" data-b="address">Copy</button><br><span class="muted">${p.by_hand ? `${p.via ? `Found by Firecrawl, ${p.verified ? "verified" : "not verified"}. It isn't from a public page.` : "Added by you."} Finders often work an address out, so it can bounce. <button class="sm ghost" data-do="netEmail" data-a="${p.id}" data-b="remove">Remove</button>` : src ? `See ${src}.` : ""}</span></p>`
-        : p.refuses ? `<p class="small muted">Their site says no unsolicited messages, so there is no email here.</p>`
-        : `<p class="small muted">No published email found yet.${src ? ` Named on ${src.replace("where it's published", "their website")}.` : ""}</p>
-          <div class="nfind"><input id="nl${p.id}" value="${p.profile ? esc(p.linkedin) : ""}" placeholder="Paste their LinkedIn link" aria-label="LinkedIn link of ${esc(p.name || p.company)}">${state.net.hunter ? `<button data-do="netHunter" data-a="${p.id}">Get email</button>` : ""}</div>
-          ${state.net.firecrawl && (p.name || "").includes(" ") ? `<div class="nfind"><button data-do="finderMail" data-a="${p.id}">${p.none ? "Try Firecrawl again" : "Find email with Firecrawl"}</button><span class="small muted">Up to 25 credits</span></div>` : ""}
-          <div class="nfind"><button data-do="netMeteor" data-a="#nl${p.id}">Look up on Mailmeteor ${icon("ext", 13)}</button></div>
-          <div class="nfind"><input id="ne${p.id}" type="email" placeholder="Paste the email you found" aria-label="Email of ${esc(p.name || p.company)}"><button data-do="netEmail" data-a="${p.id}">Save</button></div>`}
-      ${p.others.length ? `<p class="small muted">Also there: ${p.others.map((o) => `<a href="${esc(o.linkedin)}" target="_blank" rel="noopener">${esc(o.name)}</a>${o.role ? ` (${esc(o.role)})` : ""}`).join(", ")}</p>` : ""}
-    </div><div class="ndraft">
-      <div class="nbar"><div class="tabs">${canMail ? `<button data-do="netKind" data-a="${p.id}" data-b="email" aria-pressed="${show === "email"}" class="${show === "email" ? "on" : ""}">Email</button>` : ""}<button data-do="netKind" data-a="${p.id}" data-b="note" aria-pressed="${show === "note"}" class="${show === "note" ? "on" : ""}">LinkedIn note</button></div>
-        <span class="small muted">${show === "email" ? "" : `${words.length} of 300 characters`}</span></div>
-      ${m.plain ? `<p class="small muted">Basic draft. Add your own line before you send it.</p>` : ""}
-      ${show === "email" && !p.edit ? p.letter : show === "email" ? `<input data-f="subject" data-id="${p.id}" aria-label="Subject" value="${esc(m.subject)}"><textarea data-f="email" data-id="${p.id}" aria-label="Email to ${esc(p.name || p.company)}">${esc(m.email)}</textarea>`
-        : `<textarea class="short" data-f="note" data-id="${p.id}" maxlength="600" aria-label="LinkedIn note to ${esc(p.name || p.company)}">${esc(m.note)}</textarea>`}
-      <div class="actionbar">${show === "email" ? `${state.net.gmail ? `<button class="primary" data-do="netSend" data-a="${p.id}">Send from Gmail…</button>` : `<button class="primary" data-do="go" data-a="#settings" data-b="keys">Connect Gmail to send</button>`}<button data-do="netCopy" data-a="${p.id}" data-b="email">Copy email</button><button data-do="netCopy" data-a="${p.id}" data-b="subject">Copy subject</button><button data-do="netEdit" data-a="${p.id}">${p.edit ? "Show letter" : "Edit wording"}</button>`
-        : `<button class="primary" data-do="netCopy" data-a="${p.id}" data-b="note">Copy note</button><a class="btn" href="${esc(p.linkedin)}" target="_blank" rel="noopener">${p.profile ? "Open LinkedIn profile" : "Find on LinkedIn"} ${icon("ext", 13)}</a>`}
-        <button data-do="netStatus" data-a="${p.id}" data-b="sent">${icon("check", 13)} I sent it</button><button class="ghost" data-do="netStatus" data-a="${p.id}" data-b="skipped">Skip</button></div>
-    </div></article>`;
+  const m = p.message;
+  const source = p.via ? (p.verified ? "Verified by Firecrawl" : "Unverified · check before sending") : p.by_hand ? "Added manually" : p.source_url ? "Published work email" : "Work email · verify before sending";
+  const lookup = `<div class="address-search"><p>No work email yet.</p>
+    ${state.net.firecrawl ? `<button class="primary" data-do="finderMail" data-a="${p.id}">Find work email</button> <small>Up to 25 credits</small>` : ""}
+    ${state.net.hunter ? `<button data-do="netHunter" data-a="${p.id}">Check Hunter</button>` : ""}
+    <div class="nfind"><input type="email" id="ne${p.id}" aria-label="Work email" placeholder="Work email"><button data-do="netEmail" data-a="${p.id}">Save</button></div></div>`;
+  const body = p.edit ? `<label>Subject<input maxlength="200" data-f="subject" data-id="${p.id}" value="${esc(m.subject)}"></label>
+    <label>Message<textarea maxlength="4000" data-f="email" data-id="${p.id}">${esc(m.email)}</textarea></label>` :
+    `<h3>${esc(m.subject)}</h3><div class="mail-body">${esc(m.email)}</div>`;
+  return `<article id="np${p.id}" class="mail-editor"><header><h2>${esc(p.name || p.company)}</h2>
+    <div class="muted">${esc([p.role, p.company].filter(Boolean).join(" · "))}</div>
+    ${p.email ? `<p>${esc(p.email)}</p><small>${esc(source)} ${p.source_url && /^https?:\/\//i.test(p.source_url) ? `<a href="${esc(p.source_url)}" target="_blank" rel="noopener">View source</a>` : ""} <button class="sm ghost" data-do="netEmail" data-b="remove" data-a="${p.id}">Remove</button></small>` : lookup}</header>
+    <div class="ndraft">${m.plain ? '<p class="why">Waiting for a custom draft. You can also edit this one and replace the bracketed text.</p>' : ""}${body}
+    <div class="actionbar">${p.email ? state.net.gmail ? `<button class="primary" data-do="netSend" data-a="${p.id}">Review &amp; send</button>` : '<button class="primary" data-do="go" data-a="#settings" data-b="keys">Connect Gmail</button>' : ""}
+    <button data-do="netEdit" data-a="${p.id}">${p.edit ? "Save draft" : "Edit"}</button>
+    <button class="ghost" data-do="netStatus" data-a="${p.id}" data-b="skipped">Skip</button>
+    <button class="ghost" data-do="netCopy" data-a="${p.id}" data-b="email">Copy email</button>
+    ${p.email ? `<button class="ghost" data-do="netStatus" data-a="${p.id}" data-b="sent">Sent elsewhere</button>` : ""}</div></div></article>`;
 }
 const netDue = (p) => p.status === "sent" && p.due && new Date(p.due) <= Date.now();
 function netSentRow(p) {
   const [label, cls] = netDue(p) ? ["Follow-up due", "b-unclear"] : { sent: ["Waiting for a reply", ""], replied: ["Replied", "b-ok"], no: ["Don't contact", "b-no"], bounced: ["Didn't arrive", "b-no"] }[p.status];
   const tip = p.status === "replied" ? [p.maybe_no ? "This may be a no. Read it, then press They said no if it is." : p.message.next, p.mode === "near" && !p.maybe_no ? "Before any paid work, check that your study or work permit allows it." : ""].filter(Boolean).join(" ")
-    : p.status === "bounced" ? "That address doesn't exist. Look for another one, or send the LinkedIn note."
+    : p.status === "bounced" ? "That address doesn't exist. Find a current work address before trying again."
     : p.status !== "sent" ? "" : netDue(p) ? (p.follow_ups ? "Still no reply. One last short note is fine, then leave it." : `No reply since ${netDay(p.last_sent)}. One short follow-up is fine.`)
     : p.due ? `${p.follow_ups ? "Last follow-up" : "Follow-up"} due ${netDay(p.due)} if they don't reply.` : "No more follow-ups. If they answer, it shows here.";
   const b = (what, text, cls = "") => `<button class="sm ${cls}" data-do="netStatus" data-a="${p.id}" data-b="${what}">${text}</button>`;
   return `<div class="mrow"><div><div class="m2"><span class="badge ${cls}">${label}</span><span class="small muted">${p.channel === "linkedin" ? "LinkedIn" : p.channel === "gmail" ? "Sent from Gmail" : "Email"}${p.contacted_at ? `, ${ago(p.contacted_at)}` : ""}${p.follow_ups && p.last_sent !== p.contacted_at ? `, followed up ${ago(p.last_sent)}` : ""}</span></div>${netWho(p)}
     ${tip ? `<p class="small why">${esc(tip)}</p>` : ""}
-    <div class="acts">${netDue(p) ? `<button class="sm primary" data-do="netFollow" data-a="${p.id}">Write follow-up</button><button class="sm" data-do="netLetGo" data-a="${p.id}">Let it go</button>` : ""}
+    <div class="acts">${netDue(p) && p.email && p.channel !== "linkedin" ? `<button class="sm primary" data-do="netFollow" data-a="${p.id}">Write follow-up</button><button class="sm" data-do="netLetGo" data-a="${p.id}">Let it go</button>` : ""}
       ${p.reply ? `<a class="btn sm" href="${esc(p.reply)}" target="_blank" rel="noopener">Open reply ${icon("ext", 13)}</a>` : ""}
       ${p.status === "sent" ? b("replied", "They replied") : ""}${p.status === "bounced" ? b("new", "Try another way") : ""}
       ${["sent", "replied"].includes(p.status) ? b("no", "They said no") + (p.channel === "gmail" ? "" : b("new", "Not sent yet", "ghost")) : ""}</div></div></div>`;
 }
 const netDay = (iso) => new Date(iso).toLocaleDateString("en-CA", { month: "short", day: "numeric" });
 // Send from Gmail: the page shows who it goes to and how it looks, and only the button in this box sends it.
-function netSend(id) {
+async function netSend(id) {
   const p = netPerson(id), d = state.net;
+  await p.saving;
+  if (p.saveError) return toast(p.saveError, "err");
+  if (!eligibleRecipient(p) || !p.email) return;
+  const { subject, email } = p.message, recipient = p.email;
   const m = modal(`<h2>Send this letter?</h2><p class="small">To <b>${esc(p.name ? `${p.name}, ` : "")}${esc(p.email)}</b><br>From ${esc(d.gmail)}<br>Subject: ${esc(p.message.subject)}</p>
-    ${p.by_hand ? `<p class="small why">You added this address yourself. If it was worked out rather than published, a LinkedIn note is safer under Canada's anti-spam law.</p>` : ""}
+    <div class="mail-body">${esc(email)}</div>
+    ${p.by_hand ? `<p class="small why">Confirm this is their work address and you have permission to contact them.</p>` : ""}
     ${d.address ? "" : `<p class="small why">Your letters have no mailing address yet. Canada's anti-spam law asks for one in business email. <button class="sm ghost" id="nsAddr">Add it</button></p>`}
     <p class="small muted">Sent from your Gmail, so it's in your Sent folder. ${d.sends_left} of ${d.limit} new people left today.</p>
     <div class="actionbar" style="justify-content:flex-end"><button id="nsNo">Cancel</button><button id="nsTest">Send me a test</button><button class="primary" id="nsYes" ${d.sends_left ? "" : "disabled"}>Send</button></div>`);
@@ -1089,11 +1146,11 @@ function netSend(id) {
     $$("button", m).forEach((x) => (x.disabled = true)); b.textContent = "Sending…";
     try {
       await p.saving;
-      const r = await post(`/api/network/${id}/send`, { what, subject: p.message.subject, email: p.message.email });
+      const r = await post(`/api/network/${id}/send`, { what, subject, email, recipient });
       if (what === "test") toast(`Test sent to ${d.gmail}`, "ok");
       else { m.remove(); netSentToast(r); return pageNetwork(); }
     } catch (e) { toast(e.message, "err"); }
-    $$("button", m).forEach((x) => (x.disabled = false)); b.textContent = label;
+    $$("button", m).forEach((x) => (x.disabled = false)); $("#nsYes", m).disabled = !d.sends_left; b.textContent = label;
   };
   $("#nsYes", m).onclick = (e) => go("first", e.target, "Send");
   $("#nsTest", m).onclick = (e) => go("test", e.target, "Send me a test");
@@ -1101,6 +1158,8 @@ function netSend(id) {
 const netSentToast = (r) => (r.sure ? toast("Sent. Job Radar will watch for a reply", "ok") : toast("Gmail didn't confirm. Look in your Sent folder before you send it again", "err"));
 async function netFollow(id) {
   const p = netPerson(id), byMail = p.channel !== "linkedin" && p.email, canSend = byMail && state.net.gmail;
+  if (!byMail) return;
+  const recipient = p.email;
   let f;
   try { f = await api(`/api/network/${id}/follow-up`); } catch (e) { return toast(e.message, "err"); }
   const m = modal(`<h2>${p.follow_ups ? "Last follow-up" : "Follow up"} with ${esc(p.name || p.company)}</h2>
@@ -1119,7 +1178,7 @@ async function netFollow(id) {
     if (!text.hidden) { await shown(); $("#nfBox", m).innerHTML = f.letter; }
     text.hidden = !text.hidden; $("#nfBox", m).hidden = !text.hidden; b.textContent = text.hidden ? "Edit wording" : "Show letter";
   });
-  run("#nfSend", async () => { const r = await post(`/api/network/${id}/send`, { what: "follow-up", subject: f.subject, email: text.value }).catch((e) => { pageNetwork(); throw e; }); m.remove(); netSentToast(r); pageNetwork(); });
+  run("#nfSend", async () => { const r = await post(`/api/network/${id}/send`, { what: "follow-up", subject: f.subject, email: text.value, recipient }).catch((e) => { pageNetwork(); throw e; }); m.remove(); netSentToast(r); pageNetwork(); });
   run("#nfCopy", async () => {
     if (byMail) { await shown(); await netClip(Promise.resolve(f)); } else await navigator.clipboard.writeText(text.value);
     toast("Copied", "ok");
@@ -1219,7 +1278,7 @@ function netAdd(met, from = {}) {
     const b = $("#laYes", m); b.disabled = true; b.textContent = "Looking and writing…";
     try {
       const r = await post("/api/network/linkedin", { linkedin: val("#laUrl"), name: val("#laName"), role: val("#laRole"), company: val("#laCo"), website: val("#laSite"), mode: $("#laMode", m).value, email: val("#laMail"), event: met ? met.id : null });
-      m.remove(); state.netView = r.mode; toast(r.found ? "The letter is ready" : "No email yet. A LinkedIn note is ready", r.found ? "ok" : "");
+      m.remove(); state.netActive = r.id; state.netView = r.mode; toast(r.found ? "The letter is ready" : "Draft saved. Find a work email to send it.", r.found ? "ok" : "");
       if (netHere()) { await pageNetwork(); $(`#np${r.id}`)?.scrollIntoView({ block: "start" }); }
     } catch (e) { toast(e.message, "err"); b.disabled = false; b.textContent = "Write to them"; }
   };
@@ -1241,13 +1300,14 @@ async function netSave(el) {
   const p = netPerson(el.dataset.id);
   p.message[el.dataset.f] = el.value;
   const { subject, email, note } = p.message;
-  p.saving = api(`/api/network/${p.id}/draft`, { method: "PUT", body: JSON.stringify({ subject, email, note }) }).then((r) => Object.assign(p, { letter: r.letter, plain: r.plain }), (e) => toast(e.message, "err"));
+  p.saving = Promise.resolve(p.saving).then(() => api(`/api/network/${p.id}/draft`, { method: "PUT", body: JSON.stringify({ subject, email, note: note || "" }) }))
+    .then(r => { Object.assign(p, { letter: r.letter, plain: r.plain, saveError: "" }); p.message.plain = false; }, e => { p.saveError = e.message; toast(e.message, "err"); });
   return p.saving;
 }
 async function netCopy(id, what) {
   const p = netPerson(id), text = what === "address" ? p.email : $(`#main [data-f="${what}"][data-id="${id}"]`)?.value ?? p.message[what];
   try {
-    await (what === "email" ? netClip(Promise.resolve(p.saving).then(() => p)) : navigator.clipboard.writeText(text));
+    await (what === "email" ? netClip(Promise.resolve(p.saving).then(() => { if (p.saveError) throw Error(p.saveError); return p; })) : navigator.clipboard.writeText(text));
   } catch { return toast("Couldn't copy. Select the text and copy it yourself.", "err"); }
   toast({ address: "Address copied", subject: "Subject copied", email: "Letter copied. Paste it into a new email", note: "Note copied" }[what], "ok");
 }
@@ -1270,7 +1330,7 @@ async function netMeteor(sel) {
 async function netEmail(id, remove) {
   const email = remove ? "" : $(`#ne${id}`).value.trim();
   if (!remove && !email) { toast("Paste the email you found first.", "err"); return; }
-  try { await api(`/api/network/${id}/email`, { method: "PUT", body: JSON.stringify({ email, linkedin: remove ? "" : $(`#nl${id}`).value.trim() }) }); toast(remove ? "Email removed" : "Email saved. The letter is ready", "ok"); pageNetwork(); }
+  try { await api(`/api/network/${id}/email`, { method: "PUT", body: JSON.stringify({ email, linkedin: remove ? "" : $(`#nl${id}`)?.value.trim() || "" }) }); toast(remove ? "Email removed" : "Email saved. The letter is ready", "ok"); pageNetwork(); }
   catch (e) { toast(e.message, "err"); }
 }
 async function netHunter(id, el) {
@@ -1378,7 +1438,7 @@ settingsTabs.keys = async (el) => {
       <div class="keyrow" data-key="${esc(k.name)}">
         <div><div class="name">${esc(k.label)}</div><div class="help">${esc(k.help)} ${k.link ? `<a href="${esc(k.link)}" target="_blank" rel="noopener">Get it ↗</a>` : ""}</div></div>
         <div class="inp"><input type="password" autocomplete="off" spellcheck="false" placeholder="${k.set ? "•••••••• saved — paste to replace" : esc(k.placeholder)}" aria-label="${esc(k.label)}"><button class="primary" data-a="save">Save</button></div>
-        <div style="display:flex;gap:6px;align-items:center"><span class="keystate">${k.set ? `<span class="dot ok"></span>Saved` : k.shared ? `<span class="dot ok"></span>Shared, on your bill` : `<span class="dot"></span>Not set`}</span>
+        <div style="display:flex;gap:6px;align-items:center"><span class="keystate">${k.unreadable ? "Can’t read this key. Add it again." : k.set ? `<span class="dot ok"></span>Saved` : k.shared ? `<span class="dot ok"></span>Shared, on your bill` : `<span class="dot"></span>Not set`}</span>
           ${k.set ? `<button class="sm" data-a="test">Test</button><button class="sm ghost danger" data-a="del" title="Remove" aria-label="Remove">${icon("x", 14)}</button>` : ""}</div>
       </div>`).join("")}</div>`).join("")}
     <p class="tiny muted">“Test” only makes free checks (list models / who-am-I). It never spends budget.</p>`;
@@ -1459,7 +1519,7 @@ settingsTabs.setup = async (el) => {
   const isSet = Object.fromEntries(keys.keys.map((k) => [k.name, k.set])), lent = Object.fromEntries(keys.keys.map((k) => [k.name, k.shared]));
   const f = prefs.filters;
   const chips = (label, xs) => (xs && xs.length ? `<div class="small" style="margin-top:4px"><span class="muted">${label}:</span> ${xs.map((x) => `<span class="chip">${esc(x)}</span>`).join(" ")}</div>` : "");
-  el.innerHTML = `<div class="banner info">${icon("key")}<span class="grow">Start with the jobs you want, then the Anthropic key, which turns on the AI. The other two keys are optional. <a href="/guide#setup" target="_blank">Show me with pictures</a>. Only internships, co-ops and new-grad roles are ever shown, posted in the last 24 hours${state.me.owner ? " (your two shared job sheets are copied in full, whatever the date)" : ""}.</span></div>
+  el.innerHTML = `<div class="banner info">${icon("key")}<span class="grow">Choose the jobs you want. ${state.me.owner ? "Manage your ChatGPT plan on this Mac." : "Connect your own AI provider below."} <a href="/guide#setup" target="_blank">Show me with pictures</a>. New searches look for internships, co-ops, new-grad roles and research assistant jobs posted in the last 24 hours${state.me.owner ? " (your two shared job sheets are copied in full, whatever the date)" : ""}.</span></div>
     <div class="card"><div class="step ${f ? "done" : ""}" style="align-items:flex-start;border:0"><span class="ic">${f ? "✓" : 1}</span><div class="grow">
       <h2 style="margin:0">What jobs do you want?</h2>
       <p class="small muted" style="margin:2px 0 8px">Write it the way you'd tell a friend. The search follows it. Example: “Software or data internships and new-grad roles in Canada, Toronto or remote. No sales or hardware.”</p>
@@ -1468,9 +1528,9 @@ settingsTabs.setup = async (el) => {
       <div id="prefOut">${f ? `<div class="small" style="margin-top:10px"><b>Searching for:</b> ${esc(f.summary || "")}</div>
         ${chips("Levels", f.levels.map((l) => (l === "intern" ? "Internships / co-ops" : "New grad")))}${chips("Title words", f.title_terms)}${chips("Countries", f.countries)}${chips("Cities", f.cities)}
         ${chips("Must mention", f.must_have_skills)}${chips("Never", f.exclude)}${f.remote_only ? chips("Workplace", ["Remote only"]) : ""}
-        <p class="tiny muted" style="margin-top:6px">${prefs.how === "ai" ? "Read by Claude with your key." : prefs.how === "set" ? "Set for you. Editing the text above and saving replaces these filters." : "Read by the simple parser (add an Anthropic key for smarter reading)."}</p>` : ""}</div>
+        <p class="tiny muted" style="margin-top:6px">${prefs.how === "ai" ? "Read by your configured AI provider." : prefs.how === "set" ? "Set for you. Editing the text above and saving replaces these filters." : "Read by the simple parser (add an Anthropic key for smarter reading)."}</p>` : ""}</div>
     </div></div></div>
-    ${SETUP_KEYS.map(([name, label, why, how], i) => `<div class="card"><div class="step ${isSet[name] || lent[name] ? "done" : ""}" style="align-items:flex-start;border:0"><span class="ic">${isSet[name] || lent[name] ? "✓" : i + 2}</span>
+    ${SETUP_KEYS.filter(([name]) => !state.me.owner || name !== "anthropic_api_key").map(([name, label, why, how], i) => `<div class="card"><div class="step ${isSet[name] || lent[name] ? "done" : ""}" style="align-items:flex-start;border:0"><span class="ic">${isSet[name] || lent[name] ? "✓" : i + 2}</span>
       <div class="grow"><h2 style="margin:0">${label}</h2><p class="small muted" style="margin:2px 0 6px">${why}</p>${lent[name] ? `<p class="small">You're using the site owner's key, so you don't need one. What you use goes on your monthly bill. If you add your own key, it's used instead.</p>` : ""}<div class="small">${how}</div>
       <div class="setup-key" data-key="${name}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
         <input type="password" autocomplete="off" spellcheck="false" style="flex:1;min-width:220px" placeholder="${isSet[name] ? "•••••••• saved. Paste to replace" : "Paste here"}" aria-label="${label}">
@@ -1650,7 +1710,7 @@ settingsTabs.extension = async (el, key = "") => {
       <label class="check"><input type="checkbox" id="exTr" ${st.transcript ? "checked" : ""}> Let the extension attach my transcript</label>
       <p class="tiny muted">${st.has_transcript ? "Used only where a form or posting asks for it, and never sent to the AI. While this is on, the extension's key can fetch your transcript." : "Add your transcript as a PDF on the Documents page first."}</p></div>
     <div class="card"><h2>Resumes made in advance</h2>
-      <p class="small">Every hour, ${state.me.cloud ? "even with your computer off, " : ""}Job Radar makes the resume for jobs posted in the last 24 hours, best match first. It needs the whole job description. Where it can't read that, the resume is made when you open the job with the extension.</p>
+      <p class="small">Every hour, ${cg.on ? "while your Mac is awake, " : state.me.cloud ? "even with your computer off, " : ""}Job Radar makes the resume for ${cg.on && !cg.fallback ? "jobs found in the last 3 days" : "jobs posted in the last 24 hours"}, best match first. It needs the whole job description. Where it can't read that, the resume is made when you open the job with the extension.</p>
       <label class="check"><input type="checkbox" id="adOn" ${ad.on ? "checked" : ""}> Make resumes in advance</label>
       <label class="field" style="max-width:220px"><span>Most in one day</span><input id="adMost" type="number" min="1" max="60" value="${N(ad.most)}"></label>
       <div class="actionbar"><button class="primary" id="adSave">Save</button></div>
@@ -1658,7 +1718,7 @@ settingsTabs.extension = async (el, key = "") => {
       <p class="tiny muted">${cg.on ? `Made on your Mac with your ChatGPT plan, while it is on${cg.fallback ? ", else with your API key. With the key, today's" : ". See ChatGPT plan in Settings."}` : "Today's"}${cg.on && !cg.fallback ? "</p>" : ` limit is about $${ad.share.toFixed(2)}: an even share of what's left of this month's AI budget. Change the budget under Scoring & budget.</p>`}</div>
     ${state.me.cloud ? `<div class="card"><h2>Works while your computer is off</h2><ul class="small">
       <li>Job search at ${esc(ad.searches.join(" and "))}</li>${ad.sheets.length ? `<li>Job sheets at ${esc(ad.sheets.join(" and "))}</li>` : ""}
-      <li>Job emails, if Gmail is connected, and the Network page every morning</li><li>Reminders, and replies to your networking emails, every hour</li><li>Resumes in advance, every hour</li></ul>
+      <li>Job emails, if Gmail is connected, and the Network page every morning</li><li>Reminders, and replies to your networking emails, every hour</li>${cg.on ? "" : "<li>Resumes in advance, every hour</li>"}</ul>
       <p class="tiny muted">Times are Toronto time and can be up to an hour late.${ad.last_tick ? ` Last check: ${esc(fmtDate(ad.last_tick))}.` : ""}</p></div>` : ""}`;
   $("#adSave").onclick = async () => {
     try { await api("/api/advance", { method: "PUT", body: JSON.stringify({ on: $("#adOn").checked, most: +$("#adMost").value || 1 }) }); } catch (x) { return toast(x.message, "err"); }
@@ -1844,7 +1904,7 @@ function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.
 const PAGES_META = { today: "Today", jobs: "Jobs", add: "Add / Import", pipeline: "Pipeline", emails: "Emails", network: "Network", studio: "Resume Studio", bank: "Bank editor", documents: "Documents", prep: "Interview prep", insights: "Insights", runs: "Searches", settings: "Settings", review: "Review document" };
 function paletteItems(q) {
   const items = Object.entries(PAGES_META).filter(([k]) => k !== "review").map(([k, l]) => ({ label: `Go to ${l}`, hint: "page", run: () => (location.hash = "#" + k) }));
-  items.push({ label: "Run search now", hint: "action", run: runNow }, { label: "Toggle dark mode", hint: "action", run: () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark") },
+  items.push({ label: "Run search now", hint: "action", run: runNow }, { label: "Toggle dark mode", hint: "action", run: () => flipTheme() },
     { label: "Add API keys", hint: "settings", run: () => { state.settingsTab = "keys"; location.hash = "#settings"; route(); } },
     { label: "Open the guide", hint: "help", run: () => window.open("/guide", "_blank", "noopener") }, { label: "Take the tour", hint: "help", run: () => tour() },
     { label: "Set up Discord bot", hint: "settings", run: () => { state.settingsTab = "discord"; location.hash = "#settings"; route(); } });
@@ -1988,7 +2048,13 @@ $$("#side a.nav, #dock a").forEach((a) => a.insertAdjacentHTML("afterbegin", ico
 $("#drawer").inert = true;
 $("#hamb").innerHTML = icon("menu"); $("#searchIc").innerHTML = icon("search", 15); $("#logoutBtn").innerHTML = icon("logout", 16);
 setTheme(document.documentElement.dataset.theme || "light");
-$("#themeBtn").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+const flipTheme = () => { setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); shared.theme = document.documentElement.dataset.theme; shareView(); };
+$("#themeBtn").onclick = flipTheme;
+// Back on this tab: take over what was changed on the other one.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  loadView().then((changed) => { if (changed && state.lastPage === "jobs" && !document.activeElement?.closest?.(".filters")) route(true); }).catch(() => {});
+});
 $("#logoutBtn").onclick = async () => { await api("/api/logout", { method: "POST" }); location.href = "/login"; };
 $("#hamb").onclick = () => $("#side").classList.toggle("open");
 $("#scrim").onclick = closeDrawer;

@@ -17,8 +17,18 @@ def get_settings(s) -> dict:
     return merged(defaults(), row.value if row else {})
 
 
+def lock_user(s, area: int) -> None:
+    """Serialize account writes, including the first insert, until commit."""
+    from sqlalchemy import text
+    if s.get_bind().dialect.name == "postgresql":
+        s.execute(text("SELECT pg_advisory_xact_lock(:area, :uid)"), {"area": 12700 + area, "uid": tenancy.current()})
+    elif area == 3:
+        s.execute(text("UPDATE settings SET key=key WHERE 0"))
+
+
 def update_settings(s, patch: dict) -> dict:
-    row = s.get(Setting, (tenancy.current(), KEY))
+    lock_user(s, 1)
+    row = s.get(Setting, (tenancy.current(), KEY), populate_existing=True)
     current = row.value if row else {}
     new = merged(current, patch)
     if row:

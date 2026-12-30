@@ -103,7 +103,7 @@ def person(name="Mira Solberg", email="mira@fernway.test", company="Fernway", **
         l = Lead(name=company, norm_name=company.lower(), mode="near", reasons=[], refuses=kw.pop("refuses", False))
         s.add(l)
         s.flush()
-        c = Contact(lead_id=l.id, mode="near", role="CEO", picked_on="2026-12-28", message={"subject": "Idea", "email": "Hi [name],\n\nHello."},
+        c = Contact(lead_id=l.id, mode="near", role=kw.pop("role", "Engineer"), picked_on="2026-12-28", message={"subject": "Idea", "email": "Hi [name],\n\nHello."},
                     who_enc=secrets.encrypt(json.dumps({"name": name, "email": email})), **kw)
         s.add(c)
         s.flush()
@@ -125,8 +125,12 @@ def due_reminders(now):
 
 def test_send_goes_out_once_as_the_letter_you_saw(client):
     cid = person()
+    payload = {"what": "first", "subject": "Idea", "email": WORDS}
+    assert client.post(f"/api/network/{cid}/send", json=payload).status_code == 409
+    assert client.post(f"/api/network/{cid}/send", json={**payload, "recipient": "changed@example.test"}).status_code == 400
+    assert not Smtp.sent
     shown = client.post(f"/api/network/{cid}/letter", json={"subject": "Idea", "email": WORDS}).json()["letter"]
-    r = client.post(f"/api/network/{cid}/send", json={"what": "first", "subject": "Idea", "email": WORDS})
+    r = client.post(f"/api/network/{cid}/send", json={"what": "first", "subject": "Idea", "email": WORDS, "recipient": "mira@fernway.test"})
     assert r.json() == {"ok": True, "sure": True}
     m = Smtp.sent[0]
     assert (m["To"], m["From"], m["Subject"]) == ("mira@fernway.test", "Sam Ito <me@gmail.example>", "Idea")
@@ -134,7 +138,7 @@ def test_send_goes_out_once_as_the_letter_you_saw(client):
     assert "".join(shown.split()) in "".join(html.split()) and "study planner" in plain and "won't write again" in plain
     c = get(cid)
     assert (c.status, c.channel) == ("sent", "gmail") and "study planner" not in c.who_enc
-    assert "already wrote" in client.post(f"/api/network/{cid}/send", json={"what": "first", "subject": "Idea", "email": WORDS}).json()["detail"]
+    assert "already wrote" in client.post(f"/api/network/{cid}/send", json={"what": "first", "subject": "Idea", "email": WORDS, "recipient": "mira@fernway.test"}).json()["detail"]
     assert client.post(f"/api/network/{cid}/status", json={"status": "new"}).status_code == 409  # it really was sent
     assert len(Smtp.sent) == 1
 

@@ -144,7 +144,7 @@ def test_tailor_builds_one_page_pdf_from_approved_bullets_only(tmp_path):
 def test_documents_encrypt_transcript_and_export_roundtrip(tmp_path):
     with db.session_scope() as s:
         d = documents.store(s, "transcript", "t.pdf", b"%PDF-secret")
-        assert d.encrypted and b"secret" not in (documents.DOC_DIR / d.path).read_bytes()
+        assert d.encrypted and b"secret" not in documents._raw(d)
         assert documents.read(d) == b"%PDF-secret"
     with pytest.raises(ValueError):
         ops.export_all("short")
@@ -153,7 +153,7 @@ def test_documents_encrypt_transcript_and_export_roundtrip(tmp_path):
     ops.decrypt_export(out, "a long passphrase", z)
     import zipfile
     names = zipfile.ZipFile(z).namelist()
-    assert ("data/jobradar.db" in names or "data/tables.json" in names) and any(n.startswith("documents/") for n in names)
+    assert "data/tables.json" in names and "data/jobradar.db" not in names and any(n.startswith(("documents/", "blobs/doc__")) for n in names)
     with pytest.raises(Exception):
         ops.decrypt_export(out, "wrong passphrase!!", tmp_path / "bad.zip")
 

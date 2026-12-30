@@ -31,23 +31,16 @@ def _key(passphrase: str, salt: bytes) -> bytes:
 
 
 def export_all(passphrase: str) -> Path:
-    """One encrypted archive (scrypt + Fernet) of DB snapshot, content bank, documents and PROFILE.yaml.
+    """One encrypted archive (scrypt + Fernet) of account rows, content bank, documents and PROFILE.yaml.
     Encrypted documents stay encrypted with the Keychain key inside; a decrypted copy of the key is NOT included."""
     if len(passphrase) < 10:
         raise ValueError("Use a passphrase of at least 10 characters")
     buf = io.BytesIO()
     db.ensure()
-    sqlite = db.is_sqlite()
-    snap = (DATA_DIR if not runtime.CLOUD else Path(tempfile.mkdtemp())) / "export-snapshot.db"
-    if sqlite:
-        snap.parent.mkdir(parents=True, exist_ok=True)
-        with db.engine.connect() as c:
-            c.exec_driver_sql(f"VACUUM INTO '{snap}'")
+    # A raw SQLite snapshot would also include credentials and other accounts.
+    local_files = tenancy.is_owner() and not runtime.db_storage()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        if sqlite:
-            z.write(snap, "data/jobradar.db")
-        else:
-            z.writestr("data/tables.json", json.dumps(_dump_tables(), default=str))
+        z.writestr("data/tables.json", json.dumps(_dump_tables(), default=str))
         if runtime.db_storage():
             from .models import Blob, SecretValue  # noqa: F401
             with db.session_scope() as s:
@@ -55,20 +48,19 @@ def export_all(passphrase: str) -> Path:
                     if _mine(b.key):
                         z.writestr("blobs/" + b.key.split("/", 1)[-1].replace(":", "__"), bytes(b.data))
         for base, arc in ((BANK_DIR, "content_bank"), (DOC_DIR, "documents")):
-            if base.exists():
+            if local_files and base.exists():
                 for f in base.rglob("*"):
-                    if f.is_file():
+                    if f.is_file() and not f.is_symlink():
                         z.write(f, f"{arc}/{f.relative_to(base)}")
-        if PROFILE_PATH.exists() and tenancy.is_owner():
+        if local_files and PROFILE_PATH.exists():
             z.write(PROFILE_PATH, "PROFILE.yaml")
         z.writestr("README.txt", "Decrypt with: .venv/bin/python scripts/decrypt_export.py <file> <out.zip>\n"
                                  "Files marked encrypted in the documents table also need the Keychain key 'data_encryption_key'.\n")
-    snap.unlink(missing_ok=True)
     salt = os.urandom(16)
     token = Fernet(_key(passphrase, salt)).encrypt(buf.getvalue())
     out_dir = Path(tempfile.mkdtemp()) if runtime.CLOUD else EXPORT_DIR
     out_dir.mkdir(exist_ok=True)
-    out = out_dir / f"jobradar-export-{datetime.now(TZ):%Y%m%d-%H%M}.jrx"
+    out = out_dir / f"jobradar-export-{datetime.now(TZ):%Y%m%d-%H%M%S}-{os.urandom(8).hex()}.jrx"
     out.write_bytes(MAGIC + salt + token)
     return out
 
@@ -180,7 +172,7 @@ def delete_everything(confirm: str) -> dict:
                 c.execute(Blob.__table__.delete().where(Blob.__table__.c.key == k))
         if sqlite:
             c.exec_driver_sql("PRAGMA foreign_keys=ON")
-    if runtime.CLOUD:
+    if runtime.db_storage() or not tenancy.is_owner():
         return {"deleted": True}
     for p in (DOC_DIR, BANK_DIR):
         if p.exists():

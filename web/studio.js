@@ -713,4 +713,4 @@ settingsTabs.advanced = async (el) => {
 };
 
 Object.assign(pages, { studio: pageStudio, bank: pageBank, prep: pagePrep, insights: pageInsights, documents: pageDocuments });
-route();
+loadView().catch(() => {}).then(() => route());

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 PREAMBLE = r"""\documentclass[10pt,letterpaper]{article}
@@ -49,8 +50,24 @@ def plain(s: str) -> str:
     return "".join(UNICODE_FIX.get(ch, ch) for ch in str(s or ""))
 
 
+_GREEK = {c: rf"\ensuremath{{\{n}}}" for c, n in zip(
+    "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΦΨΩ",
+    ("alpha beta gamma delta varepsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon varphi chi psi omega "
+     "Gamma Delta Theta Lambda Xi Pi Sigma Phi Psi Omega").split(), strict=True)}
+
+
+def _printable(ch: str) -> str:
+    """One character as the resume fonts can print it. A character they don't have stops the whole PDF, so it is written another
+    way (Greek letters, "ﬁ" as "fi") or, when there is no other way, left out (an emoji)."""
+    if ch in SPECIALS or ch in _GREEK:
+        return SPECIALS.get(ch) or _GREEK[ch]
+    if ord(ch) < 0x180:  # Latin letters with their accents
+        return ch
+    return "".join(SPECIALS.get(c) or _GREEK.get(c) or (c if ord(c) < 0x180 else "") for c in unicodedata.normalize("NFKD", ch))
+
+
 def esc(s: str) -> str:
-    s = "".join(SPECIALS.get(ch, ch) for ch in plain(s))
+    s = "".join(_printable(ch) for ch in plain(s))
     return s.replace("CO2", r"CO\textsubscript{2}")
 
 

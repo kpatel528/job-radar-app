@@ -174,8 +174,8 @@ def test_estimates_stay_estimates():
         return out["experience"][0]["bullets"][0], fixes
     text, fixes = run("Cut breach risk by 95% with Node.js", {"f1": fact})
     assert "estimated" in text and len(fixes) == 1
-    assert run("Cut estimated breach risk by 95%", {"f1": fact})[1] == []
-    assert run("Cut breach risk by 95%", {"f1": fact, "f2": "Cut breach risk by 95% in an audit"})[1] == []  # another fact states it plainly
+    assert run("Cut estimated breach risk by 95%", {"f1": fact})[0] == fact
+    assert run("Cut breach risk by 95%", {"f1": fact, "f2": "Cut breach risk by 95% in an audit"})[0] == fact  # partial quotations can omit context
 
 
 def test_hundred_percent_is_not_a_repeat():

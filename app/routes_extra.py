@@ -9,6 +9,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -18,11 +19,12 @@ from sqlalchemy import select
 
 from . import bank as B
 from . import cron, db, discord_bot, runtime, secrets, security, shared, tenancy
-from .models import AuditLog, User
-from .settings_store import get_settings, update_settings
+from .models import AuditLog, Setting, User
+from .settings_store import get_settings, lock_user, update_settings
 
 router = APIRouter()
 COOKIE = "jr_session"
+VIEW = "web_view"  # the row in settings
 SECURE_COOKIE = "__Host-jr_session"  # over HTTPS: browsers then refuse a copy set by another subdomain or over plain HTTP
 OLD_COOKIE_ENDS = 1801440000  # 2027-02-01: sign-ins made before the rename have all expired by then
 SESSION_DAYS = 30
@@ -280,15 +282,44 @@ def reset_password(body: ResetIn, request: Request):
     return _set_cookie(JSONResponse({"ok": True, "recovery_code": code}), request, uid, start)
 
 
+class ViewIn(BaseModel):
+    tab: str = Field("top", max_length=20, pattern=r"^\w+$")
+    kind: str = Field("", max_length=30, pattern=r"^[\w-]*$")
+    onlyNew: bool = True
+    showInelig: bool = False
+    hideApplied: bool = False
+    posted: str = Field("", pattern=r"^(\d{1,4}[hd]?)?$")
+    sort: Literal["best", "newest"] = "best"
+    theme: Literal["light", "dark"] | None = None
+
+
+@router.post("/api/view")
+def save_view(body: ViewIn):
+    """The Jobs filters and the theme, kept with the account so the Mac and the website open the same way."""
+    with db.session_scope() as s:
+        lock_user(s, 5)
+        row = s.get(Setting, (tenancy.current(), VIEW))
+        if row:
+            row.value = body.model_dump()
+        else:
+            s.add(Setting(user_id=tenancy.current(), key=VIEW, value=body.model_dump()))
+    return {"ok": True}
+
+
 @router.get("/api/me")
 def me():
     uid = tenancy.current()
     if uid == tenancy.OWNER:
-        return {"id": uid, "email": None, "owner": True, "cloud": runtime.CLOUD, "sign_in": runtime.login_required()}
+        with db.session_scope() as s:
+            row = s.get(Setting, (uid, VIEW))
+            view = row.value if row else None
+        return {"id": uid, "email": None, "owner": True, "cloud": runtime.CLOUD, "sign_in": runtime.login_required(), "view": view}
     with db.session_scope() as s:
+        row = s.get(Setting, (uid, VIEW))
         u = s.get(User, uid)
         st = shared.state()
         return {"id": uid, "email": u.email if u else None, "recovery": bool(u and u.recovery_hash), "owner": False, "cloud": runtime.CLOUD, "sign_in": True,
+                "view": row.value if row else None,
                 "share": {k: st[k] for k in ("on", "active", "current", "late", "owes")}}
 
 
@@ -446,7 +477,7 @@ ESSENTIAL_KEYS = ("anthropic_api_key", "theirstack_api_key", "discord_webhook", 
 def list_secrets():
     st, works = secrets.own_status(), secrets.status()
     names = list(secrets.CATALOG) if tenancy.is_owner() else list(ESSENTIAL_KEYS)
-    return {"where": secrets.where(), "keys": [{"name": k, **secrets.CATALOG[k], "set": st[k], "shared": works[k] and not st[k]} for k in names]}
+    return {"where": secrets.where(), "keys": [{"name": k, **secrets.CATALOG[k], "set": st[k], "unreadable": st[k] and not bool(secrets.stored(k)), "shared": works[k] and not st[k]} for k in names]}
 
 
 class SecretIn(BaseModel):
@@ -486,6 +517,8 @@ def test_secret(name: str):
     """Free checks only (list models / who-am-I). Never spends budget."""
     v = secrets.stored(name)  # never the site owner's
     if not v:
+        if secrets.own_status().get(name):
+            raise HTTPException(400, "This saved key cannot be read. Add it again.")
         raise HTTPException(400, "Not set")
     if name.startswith("gmail_"):
         from . import mail, outbox

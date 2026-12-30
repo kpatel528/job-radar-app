@@ -223,14 +223,14 @@ def hunter(monkeypatch, answer):
     return asked
 
 
-MIRA = {"email": "mira@fernway.test", "first_name": "Mira", "last_name": "Solberg", "position": "CEO", "company": "Fernway", "domain": "fernway.test",
+MIRA = {"email": "mira@fernway.test", "first_name": "Mira", "last_name": "Solberg", "position": "Engineering Lead", "company": "Fernway", "domain": "fernway.test",
         "sources": [{"uri": "https://fernway.test/news"}]}
 
 
 def test_look_up_someone_on_the_list(monkeypatch, client):
     lid = lead()
     with db.session_scope() as s:
-        c = network._contact(s.get(Lead, lid), {"name": "Mira Solberg", "kind": "person", "role": "CEO"}, "near")
+        c = network._contact(s.get(Lead, lid), {"name": "Mira Solberg", "kind": "person", "role": "Engineering Lead"}, "near")
         c.picked_on = "2026-12-28"
         s.add(c)
         s.flush()
@@ -548,9 +548,9 @@ def test_one_person_per_company_once_you_wrote(web, monkeypatch, client):
     assert found["wrote"]["name"] == "Joel Hart"
     assert not next(p for p in found["people"] if p["name"] == "Tomas Reyes")["listed"]  # hidden, so it can be chosen again
     ceo = next(p for p in found["people"] if p["reader"] == "top")
-    client.post(f"/api/network/{ceo['id']}/choose", json={"mode": "near"})  # your own choice is kept, with a reminder
+    assert client.post(f"/api/network/{ceo['id']}/choose", json={"mode": "near"}).status_code == 400
     p = [p for p in client.get("/api/network").json()["people"] if p["status"] == "new"]
-    assert [x["name"] for x in p] == ["Mira Solberg"] and p[0]["wrote"]["name"] == "Joel Hart"
+    assert p == []
     client.post(f"/api/network/{ceo['id']}/status", json={"status": "skipped"})
     client.post(f"/api/network/{r['id']}/status", json={"status": "new"})  # undo: the suggestion comes back
     assert "Tomas Reyes" in names()

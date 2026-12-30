@@ -23,8 +23,16 @@ def test_posted_within_filter():
     assert titles(3) == ["Job 0", "Job 1"]
     assert titles(0) == ["Job 0", "Job 1", "Job 2", "Job 3"]
 
+    def hours(h):
+        return sorted(j["title"] for j in c.get(f"/api/jobs?tab=all&only_new=false&posted_hours={h}").json()["jobs"])
+    assert hours(5) == []
+    assert hours(8) == ["Job 0"]
+    assert hours(49) == ["Job 0", "Job 1"]
+    assert hours(241) == ["Job 0", "Job 1", "Job 2"]
+    assert c.get("/api/jobs?posted_hours=-1").status_code == 422
 
-def test_a_date_with_no_time_counts_as_the_end_of_that_day():
+
+def test_date_only_uses_midnight_without_an_extra_day():
     today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     with db.session_scope() as s:
         c = Company(name="Acme", norm_name="acme")
@@ -37,5 +45,16 @@ def test_a_date_with_no_time_counts_as_the_end_of_that_day():
     c = TestClient(app, base_url="https://testserver", headers={"X-JR": "1"})
     def titles(d):
         return sorted(j["title"] for j in c.get(f"/api/jobs?tab=all&only_new=false&posted_days={d}").json()["jobs"])
-    assert titles(1) == ["Day 0", "Day 1"]
-    assert titles(3) == ["Day 0", "Day 1", "Day 2", "Day 3", "Timed"]
+    assert titles(1) == ["Day 0"]
+    assert titles(3) == ["Day 0", "Day 1", "Day 2", "Timed"]
+
+
+def test_filters_and_theme_are_kept_with_the_account():
+    from app.main import app
+    c = TestClient(app, base_url="https://testserver", headers={"X-JR": "1"})
+    assert c.get("/api/me").json()["view"] is None
+    v = {"tab": "all", "kind": "", "onlyNew": False, "showInelig": True, "hideApplied": True, "posted": "36h", "sort": "newest", "theme": "dark"}
+    assert c.post("/api/view", json=v).status_code == 200 and c.get("/api/me").json()["view"] == v
+    c.post("/api/view", json={**v, "posted": ""})
+    assert c.get("/api/me").json()["view"]["posted"] == ""
+    assert c.post("/api/view", json={**v, "posted": "<b>"}).status_code == 422

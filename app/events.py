@@ -185,7 +185,7 @@ def daily(now: datetime | None = None) -> dict | None:
     if not 6 <= local.hour < 12:
         return None
     with db.session_scope() as s:
-        at = _marks(s)[1].get("events_at")
+        at = _marks(s, read_only=True)[1].get("events_at")
         if at and datetime.fromisoformat(at).astimezone(TZ).date() == local.date() or not (at or s.execute(select(Lead.id).limit(1)).first()):
             return None
     return refresh(now)
@@ -260,9 +260,7 @@ def mark(eid: int, status: str) -> None:
             remind(s, utcnow())
 
 
-def listed(s, now: datetime) -> dict:
-    from .cron import _marks
-    marks = _marks(s)[1]
+def listed(s, now: datetime, marks: dict) -> dict:
     rows = s.execute(select(Event).where(Event.status != "hidden", Event.starts_at > now - timedelta(days=30)).order_by(Event.starts_at)).scalars().all()
     out = [{"id": e.id, "title": e.title, "starts": _utc(e.starts_at).isoformat(), "ends": _ends(e).isoformat(), "place": e.place, "url": e.url, "host": e.host, "why": e.why, "link": e.link,
             "going": e.status == "going", "gone": bool(e.gone), "past": _ends(e) < now} for e in rows if e.status == "going" or (_ends(e) > now and not e.gone)]

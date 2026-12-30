@@ -69,6 +69,7 @@ def new_key():
         row = s.get(Setting, (uid, KEY))
         value = {"hash": _hash(token), "since": datetime.now(timezone.utc).isoformat()}
         if row:
+            value["scope"] = _scope(row.value)
             row.value = {**value, "transcript": bool((row.value or {}).get("transcript"))}
         else:
             s.add(Setting(user_id=uid, key=KEY, value=value))
@@ -80,18 +81,26 @@ def drop_key():
     with db.session_scope() as s:
         row = s.get(Setting, (tenancy.current(), KEY))
         if row:
-            row.value = {}  # the transcript goes back to private too
+            row.value = {"scope": _scope(row.value)}  # revoke access and transcript consent
     return {"connected": False}
 
 
 # ---------------- the queue ----------------
+def _scope(value):
+    # A non-secret account identifier remains stable across extension key rotations.
+    return value.get("scope") or _hash("scope:" + value.get("hash", pysecrets.token_hex(32)))
+
+
 def _iso(d):
     return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).isoformat() if d else None
 
 
 def _row(j: Job) -> dict:
     url = j.direct_url or j.apply_url
-    return {"id": j.id, "title": j.title, "company": j.company.name, "locations": j.locations or [], "url": url, "board": direct.is_board(url),
+    first = min(j.sources, key=lambda src: src.id, default=None)
+    key = first.source_key if first else ""
+    source = "GitHub" if key.startswith("github:") else "LinkedIn" if key == "theirstack:linkedin" else None
+    return {"source": source, "id": j.id, "title": j.title, "company": j.company.name, "locations": j.locations or [], "url": url, "board": direct.is_board(url),
             "site": direct.host(url).removeprefix("www."), "relevance": j.relevance, "eligibility": j.eligibility, "deadline": j.deadline,
             "posted_at": _iso(j.posted_at), "international": j.international, "state": j.auto_state, "note": j.auto_note, "at": _iso(j.auto_at),
             "resume_id": j.auto_resume_id}
@@ -99,7 +108,14 @@ def _row(j: Job) -> dict:
 
 @router.get(PREFIX + "me")
 def me():
-    return {"ok": True, "sheet_times": _sheet_times()}
+    from . import runtime
+    with db.session_scope() as s:
+        row = s.get(Setting, (tenancy.current(), KEY))
+        if not row or not row.value.get("hash"):
+            raise HTTPException(401, "Reconnect Job Radar")
+        fingerprint = _hash("pair:" + row.value["hash"])
+        scope = _scope(row.value)
+    return {"ok": True, "sheet_times": _sheet_times(), "pair": fingerprint, "scope": scope, "writer": runtime.mac_writer()}
 
 
 def _sheet_times() -> list[str]:
@@ -112,6 +128,7 @@ def listed(now: datetime):
     """The jobs that belong on the apply list."""
     busy = select(Application.job_id).where(or_(Application.applied_at.is_not(None), Application.archived.is_(True),
                                                 Application.stage.not_in(["Saved", "Preparing", "Ready to apply"])))
+    # No age limit here: a job stays until the person acts on it, and the extension's own filter picks the period.
     return select(Job).where(Job.dismissed.is_(False), Job.status == "open", Job.eligibility.in_(["ok", "unclear"]), Job.apply_url.is_not(None),
                              Job.id.not_in(busy), or_(Job.auto_state.is_(None), Job.auto_state.in_(["needs", "ready", "error"])),
                              or_(Job.deadline.is_(None), Job.deadline >= now.date().isoformat()))
@@ -128,7 +145,7 @@ def queue(limit: int = 60, abroad: bool = False, order: str = "best"):
         newest = [func.coalesce(Job.posted_at, Job.first_seen_at).desc()] if order == "newest" else []
         rows = s.execute(stmt.order_by(*newest, Job.international, (Job.eligibility == "ok").desc(), Job.relevance.desc().nulls_last(),
                                        Job.first_seen_at.desc()).limit(max(1, min(limit, 1000)))).scalars().all()
-        by_job, texs = _with_resume(s)
+        by_job, texs = _with_resume(s, [j.id for j in rows], [j.auto_resume_id for j in rows if j.auto_resume_id])
         return {"jobs": [dict(_row(j), built=j.id in by_job or j.auto_resume_id in texs) for j in rows]}
 
 
@@ -181,22 +198,33 @@ class ResumeIn(BaseModel):
 
 def _built(s, job_id: int) -> tuple[Document | None, Document | None]:
     """The newest one-page resume made for this job in Resume Studio, your hand edits included: (tex, pdf)."""
-    for pdf in s.execute(select(Document).where(Document.kind == "resume").order_by(Document.id.desc()).limit(400)).scalars():
-        m = pdf.meta or {}
-        tex = s.get(Document, m["tex_doc_id"]) if m.get("tex_doc_id") else None
-        if tex and (tex.meta or {}).get("job_id") == job_id and (m.get("checks") or {}).get("pages") == 1:
-            return tex, pdf
-    j = s.get(Job, job_id)  # built long ago: go by the job's own note
-    tex = s.get(Document, j.auto_resume_id) if j and j.auto_resume_id else None
-    pdf = s.execute(select(Document).where(Document.kind == "resume", Document.sha256.is_not(None), Document.id > tex.id).order_by(Document.id).limit(1)).scalar() if tex else None
-    return (tex, pdf) if pdf and (pdf.meta or {}).get("tex_doc_id") == tex.id and ((pdf.meta or {}).get("checks") or {}).get("pages") == 1 else (None, None)
+    from sqlalchemy.orm import aliased
+    tex = aliased(Document)
+    stmt = select(tex, Document).join(tex, tex.id == Document.meta["tex_doc_id"].as_integer()).where(
+        Document.kind == "resume", tex.kind == "resume_tex", tex.meta["job_id"].as_integer() == job_id,
+        Document.meta["checks"]["pages"].as_integer() == 1).order_by(Document.id.desc()).limit(1)
+    row = s.execute(stmt).first()
+    if row:
+        return row
+    j = s.get(Job, job_id)
+    source = s.get(Document, j.auto_resume_id) if j and j.auto_resume_id else None
+    if not source or source.kind != "resume_tex" or (source.meta or {}).get("job_id") not in (None, job_id):
+        return None, None
+    pdf = s.scalar(select(Document).where(Document.kind == "resume", Document.meta["tex_doc_id"].as_integer() == source.id,
+                                         Document.meta["checks"]["pages"].as_integer() == 1).order_by(Document.id.desc()))
+    return (source, pdf) if pdf else (None, None)
 
 
-def _with_resume(s) -> tuple[set[int], set[int]]:
-    """The jobs that have a resume `_built` would hand back, for a whole list at once: (job ids, ids of the .tex behind each)."""
-    good = {m["tex_doc_id"] for (m,) in s.execute(select(Document.meta).where(Document.kind == "resume")) if (m or {}).get("tex_doc_id") and (m.get("checks") or {}).get("pages") == 1}
-    texs = {i: (m or {}).get("job_id") for i, m in s.execute(select(Document.id, Document.meta).where(Document.kind == "resume_tex")) if i in good}
-    return {j for j in texs.values() if j}, set(texs)
+def _with_resume(s, ids=None, legacy=()) -> tuple[set[int], set[int]]:
+    from sqlalchemy.orm import aliased
+    tex = aliased(Document)
+    job = tex.meta["job_id"].as_integer()
+    stmt = select(job, tex.id).join_from(Document, tex, tex.id == Document.meta["tex_doc_id"].as_integer()).where(
+        Document.kind == "resume", tex.kind == "resume_tex", Document.meta["checks"]["pages"].as_integer() == 1)
+    if ids is not None:
+        stmt = stmt.where(or_(job.in_(ids), job.is_(None) & tex.id.in_(legacy)))
+    rows = s.execute(stmt).all()
+    return {j for j, _ in rows if j}, {t for _, t in rows}
 
 
 @router.post(PREFIX + "resume")
@@ -210,6 +238,7 @@ def resume(body: ResumeIn):
         if not body.fresh:
             tex, pdf = _built(s, j.id)
             if pdf:
+                tex.meta = {**tex.meta, "job_id": j.id}
                 j.auto_resume_id = tex.id
                 return {"tex_doc_id": tex.id, "pdf_doc_id": pdf.id, "name": (asked := papers.wanted(s, pdf))["file"], "reused": True, "papers": asked}
         jd = body.jd.strip() if len(body.jd.strip()) >= 300 else (j.description or "").strip()
@@ -277,6 +306,7 @@ class OutcomeIn(BaseModel):
     job_id: int
     outcome: str
     note: str = Field(default="", max_length=300)
+    pdf_doc_id: int | None = Field(default=None, gt=0)
 
 
 @router.post(PREFIX + "outcome")
@@ -290,18 +320,37 @@ def outcome(body: OutcomeIn):
         raise HTTPException(400, "Unknown outcome")
     now = datetime.now(timezone.utc)
     with db.session_scope() as s:
-        j = _job(s, body.job_id)
+        j = s.get(Job, body.job_id, with_for_update=True)
+        if j is None:
+            raise HTTPException(404)
+        if j.auto_state == "applied" and body.outcome != "applied":
+            raise HTTPException(409, "Already applied. Use the explicit undo action.")
+        if body.outcome == "applied":
+            from .main import _app_for
+            a = _app_for(s, j.id, "Applied")
+            if a.applied_at or a.stage not in ("Saved", "Preparing", "Ready to apply", "Applied"):
+                j.auto_state = "applied"
+                return {"ok": True}
+            pdf = s.get(Document, body.pdf_doc_id) if body.pdf_doc_id else None
+            if body.pdf_doc_id and (not pdf or pdf.kind != "resume"):
+                raise HTTPException(409, "Resume unavailable.")
+            if pdf is None and "pdf_doc_id" not in body.model_fields_set and j.auto_resume_id:
+                pdf = s.scalar(select(Document).where(Document.kind == "resume", Document.meta["tex_doc_id"].as_integer() == j.auto_resume_id).order_by(Document.id.desc()))
+            if pdf:
+                tid = (pdf.meta or {}).get("tex_doc_id")
+                tex = s.get(Document, tid) if tid else None
+                if not tex or tex.kind != "resume_tex" or (tex.meta or {}).get("job_id") != j.id or any(d.application_id not in (None, a.id) for d in (pdf, tex)):
+                    raise HTTPException(409, "The attached resume belongs to another job.")
+                a.resume_version_id, a.jd_snapshot = pdf.id, a.jd_snapshot or tex.meta.get("jd")
+                for d in (tex, pdf):
+                    d.application_id, d.status = a.id, "submitted"
+                packet = [{"id": d.id, "name": d.name, "sha256": d.sha256} for d in (tex, pdf)]
+                s.add(ApplicationEvent(application_id=a.id, kind="submitted_packet", detail={"documents": packet, "via": "extension"}))
+            a.stage, a.applied_at, a.updated_at = "Applied", now, now
+            s.add(ApplicationEvent(application_id=a.id, kind="stage", detail={"stage": "Applied"}))
         j.auto_state, j.auto_note, j.auto_at = body.outcome, body.note or None, now
         if body.outcome == "closed":
             j.last_checked_at, j.check_result = now, "maybe_closed"
-        tex_id = j.auto_resume_id if body.outcome == "applied" else None
-    if body.outcome == "applied":
-        if tex_id:
-            from .routes_studio import AppliedIn, tailor_applied
-            tailor_applied(tex_id, AppliedIn())
-        else:
-            from .main import already_applied
-            already_applied(body.job_id)
     return {"ok": True}
 
 
@@ -312,6 +361,7 @@ def _not_sent(job_id: int):
         if a is not None:
             if a.stage not in ("Saved", "Preparing", "Ready to apply", "Applied"):
                 raise HTTPException(409, f"Job Radar has this application under {a.stage}. Change it on the Pipeline page first.")
+            a.resume_version_id = None
             a.stage, a.applied_at, a.updated_at = "Saved", None, datetime.now(timezone.utc)
             for d in s.execute(select(Document).where(Document.application_id == a.id, Document.status == "submitted")).scalars():
                 d.status = "draft"  # it was never sent, so it isn't a record of anything

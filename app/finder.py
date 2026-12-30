@@ -185,6 +185,8 @@ def email(contact_id: int) -> dict:
     with db.session_scope() as s:
         c = s.get(Contact, contact_id)
         lead, w = s.get(Lead, c.lead_id), network.who(c)
+        if network.executive(c.role) or c.status == "no" or lead.status == "no" or lead.refuses:
+            raise ValueError("This contact is excluded from outreach.")
         if w["email"]:
             return {"found": True, "credits": 0, "email": w["email"]}
         if " " not in w["name"]:
@@ -203,7 +205,7 @@ def email(contact_id: int) -> dict:
             if lead.status != "new":  # one still waiting for the morning keeps its turn
                 lead.checked_at = utcnow()
     if refuses:
-        raise ValueError(f"{name}'s website says no unsolicited messages, so no email was looked up. A LinkedIn note is still fine.")
+        raise ValueError(f"{name}'s website says no unsolicited messages, so no email was looked up.")
     who_at = {"name": w["name"], **({"domain": network.domain(site)} if site else {"company": name})}
     if w.get("linkedin"):
         who_at["linkedin_url"] = "https://www.linkedin.com/in/" + quote(w["linkedin"], safe="")

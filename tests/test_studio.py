@@ -58,7 +58,7 @@ def test_check_blocks_invented_claims():
     exp = plan["experience"]
     assert [c["entry"]["id"] for c in exp] == ["acme"]  # unknown entry dropped
     texts = exp[0]["bullets"]
-    assert texts[0].startswith("Built SQL reporting")  # supported rewrite kept
+    assert texts[0] == facts["acme-1"][1]  # automated builds retain approved wording
     assert texts[1] == "Automated data cleaning in Python and Pandas."  # invented "50 hours" -> original wording
     assert all("Docker" not in t for t in texts)
     assert len(texts) == 3  # the bullet citing an OFF fact was dropped
@@ -152,3 +152,16 @@ def test_website_goes_in_the_resume_header(fresh_db):
         assert c.put("/api/contact/website", json={"website": bad}).status_code == 400
     assert B.load()["contact"]["website"] == "https://example.github.io/portfolio/"
     assert c.put("/api/contact/website", json={"website": ""}).json()["website"] == ""
+
+
+def test_unusual_characters_never_stop_the_pdf(tmp_path):
+    from app import latex
+    text = latex.esc("values above τ = 0.5, Δ in µs, eﬃcient, Zoë Dvořák, ✅ 90% of C_1 \u2013 done")
+    assert text == (r"values above \ensuremath{\tau} = 0.5, \ensuremath{\Delta} in µs, efficient, Zoë Dvořák,  90\% of C\_1 -- done")
+    if not latex.pdflatex_path():
+        pytest.skip("no pdfLaTeX here")
+    c = {"name": "Sam Lee", "itemgap": "1pt", "secbefore": "4pt", "doc": "Resume"}
+    ok, err = latex.compile_tex(latex.PREAMBLE % c + "\\begin{document}\\footnotesize " + text + "\\end{document}", tmp_path / "x.pdf")
+    assert ok, err
+    from pypdf import PdfReader
+    assert "τ = 0.5" in PdfReader(str(tmp_path / "x.pdf")).pages[0].extract_text()

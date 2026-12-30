@@ -378,6 +378,7 @@ def test_the_mac_writer_answers_this_mac_only_and_starts_no_searches(monkeypatch
     s = scheduler.start_writer()
     try:
         assert [j.id for j in s.get_jobs()] == ["writer"]
+        assert s.get_jobs()[0].next_run_time - datetime.now(timezone.utc) < timedelta(minutes=1)  # what waited is done now
     finally:
         s.shutdown(wait=False)
 

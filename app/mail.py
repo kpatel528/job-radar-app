@@ -321,7 +321,7 @@ def match(jobs: list[dict], *, company: str, title: str, name: str, sender: str,
     likely = [j["id"] for _, j in scored[:5]]
     best, top_job = scored[0]
     if best >= 0.7:
-        tie = [j for sc, j in scored[1:] if best - sc < 0.03 and j["nt"] != top_job["nt"]]
+        tie = [j for sc, j in scored[1:] if best - sc < 0.03 and (j["nt"] != top_job["nt"] or (j["ids"] and top_job["ids"] and j["ids"].isdisjoint(top_job["ids"])))]
         if not tie or (top_job["app"] is not None and all(j["app"] is None for j in tie)):
             return top_job["id"], likely
         return None, likely

@@ -30,6 +30,7 @@ def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setattr(B, "BANK_DIR", tmp_path / "cb")
     monkeypatch.setattr(B, "BANK_PATH", tmp_path / "cb" / "bank.yaml")
     monkeypatch.setattr(D, "DOC_DIR", tmp_path / "docs")
+    monkeypatch.setattr(O, "PROFILE_PATH", tmp_path / "PROFILE.yaml")
     monkeypatch.setattr(O, "DOC_DIR", tmp_path / "docs")
     monkeypatch.setattr(O, "BANK_DIR", tmp_path / "cb")
     monkeypatch.setattr(O, "EXPORT_DIR", tmp_path / "exports")

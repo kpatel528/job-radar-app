@@ -34,7 +34,7 @@ def _job(title="Data Analyst Intern", url="https://job-boards.greenhouse.io/acme
     with db.session_scope() as s:
         c = pipeline.get_company(s, company)
         j = Job(company_id=c.id, title=title, norm_title=title.lower(), canonical_key=f"{title}|{url}", apply_url=url, norm_url=norm_url(url), locations=["Toronto, ON"],
-                **{"relevance": 80, "eligibility": "ok", **kw})
+                **{"posted_at": datetime.now(timezone.utc), "relevance": 80, "eligibility": "ok", **kw})
         s.add(j)
         s.flush()
         return j.id
@@ -49,7 +49,8 @@ def test_the_key_opens_only_the_extension_addresses(client, monkeypatch):
     auth = {**H, "Authorization": f"Bearer {key}"}
     assert client.get("/api/ext/queue", headers=auth).status_code == 200
     assert client.get("/api/ext/queue", headers=H).status_code == 401
-    assert client.get("/api/ext/queue", headers={**H, "Authorization": f"Bearer {key[:-1]}x"}).status_code == 401
+    wrong = key[:-1] + ("y" if key.endswith("x") else "x")
+    assert client.get("/api/ext/queue", headers={**H, "Authorization": f"Bearer {wrong}"}).status_code == 401
     for path in ("/api/jobs", "/api/settings", "/api/secrets", "/api/bank", "/api/extension"):
         assert client.get(path, headers=auth).status_code in (401, 404), path
     assert client.post("/api/ext/outcome", json={"job_id": 1, "outcome": "ready"}, headers={"Authorization": f"Bearer {key}"}).status_code == 403  # no X-JR
@@ -83,7 +84,7 @@ def test_queue_order_and_what_is_left_out(ext):
 def test_newest_first_keeps_a_fresh_job_when_the_list_is_cut_short(ext):
     now = datetime.now(timezone.utc)
     old = _job("Old Intern", "https://jobs.lever.co/x/1", relevance=99, posted_at=now - timedelta(days=9))
-    undated = _job("Undated Intern", "https://jobs.lever.co/x/2", relevance=98)
+    undated = _job("Undated Intern", "https://jobs.lever.co/x/2", relevance=98, posted_at=None)
     fresh = _job("Fresh Intern", "https://jobs.lever.co/x/3", relevance=60, posted_at=now - timedelta(hours=2))
     ids = lambda q: [j["id"] for j in ext.get("/api/ext/queue" + q).json()["jobs"]]  # noqa: E731
     assert ids("?order=newest") == [undated, fresh, old]  # no date: placed by when it was found, which is now

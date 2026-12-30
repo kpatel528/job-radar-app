@@ -71,7 +71,7 @@ def state(uid: int | None = None) -> dict:
             u = s.get(User, uid)
             unpaid = [_aware(d) for d in s.execute(select(Bill.closed_at).where(Bill.paid_at.is_(None))).scalars()]
             out["owes"] = bool(unpaid)
-            if u and u.share and not u.disabled:
+            if ALLOW_LENDING and u and u.share and not u.disabled:
                 ok, cap = u.share_ok or None, float(u.share_cap or 0)
                 ready = bool(ok) and ok["cap"] >= cap > 0
                 jobs = ready and t["theirstack"] and ok["jobs"] and ok["price"] >= t["credit_price"]
@@ -83,9 +83,13 @@ def state(uid: int | None = None) -> dict:
     return out
 
 
+# Private installation. A prior billing agreement never grants use of owner credentials.
+ALLOW_LENDING = False
+
+
 def lends(name: str) -> bool:
     """May this account use the owner's key called `name` right now? Its own key is looked for first (secrets.get)."""
-    if tenancy.is_owner() or name not in SERVICE:
+    if not ALLOW_LENDING or tenancy.is_owner() or name not in SERVICE:
         return False
     st = state()
     return st["active"] and (st["jobs"] if name == KEYS["theirstack"] else True)

@@ -44,7 +44,7 @@ def client():
 
 def shown(now=NOW):
     with db.session_scope() as s:
-        return events.listed(s, now)["events"]
+        return events.listed(s, now, {})["events"]
 
 
 def test_reads_a_calendar_with_folded_lines_and_escapes():

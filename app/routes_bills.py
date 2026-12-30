@@ -121,6 +121,8 @@ def admin_share(uid: int, body: ShareIn):
         u = s.get(User, uid)
         if not u:
             raise HTTPException(404, "No such account.")
+        if body.on and not shared.ALLOW_LENDING:
+            raise HTTPException(403, "Each account must use its own keys.")
         u.share, u.share_cap = body.on, round(body.cap, 2)
         s.add(AuditLog(kind="share_set", detail={"for": uid, "on": body.on, "cap": u.share_cap}))
     return {"ok": True}

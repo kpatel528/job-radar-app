@@ -67,8 +67,8 @@ def test_fresh_enough_window():
     assert fresh_enough(NOW - timedelta(hours=23), NOW, 24)
     assert not fresh_enough(NOW - timedelta(hours=25), NOW, 24)
     assert not fresh_enough(None, NOW, 24)
-    # date-only (midnight) postings count as the end of that day
-    assert fresh_enough(datetime(2026, 12, 14, tzinfo=timezone.utc), NOW, 24)       # yesterday, NOW is 16:00 on the 15th
+    # Midnight yesterday can be more than 24 hours old.
+    assert not fresh_enough(datetime(2026, 12, 14, tzinfo=timezone.utc), NOW, 24)       # yesterday, NOW is 16:00 on the 15th
     assert not fresh_enough(datetime(2026, 12, 13, tzinfo=timezone.utc), NOW, 24)
 
 

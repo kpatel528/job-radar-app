@@ -46,8 +46,8 @@ def network_page():
             rest.setdefault(c.lead_id, []).append((network.who(c), c.role))
         history = network.history(s)
         done = network.written_to(s, history)  # once you wrote to someone, the others Job Radar suggested there are left out
-        rows = [c for c in rows if c.lead_id in leads and (c.status != "new" or not network.wrote(done, leads[c.lead_id]) or network.yours(network.who(c)))]
-        _, marks = cron._marks(s)
+        rows = [c for c in rows if c.lead_id in leads and (c.status != "new" or (not network.executive(c.role) and not network.wrote(done, leads[c.lead_id]) and not leads[c.lead_id].refuses and leads[c.lead_id].status != "no"))]
+        _, marks = cron._marks(s, read_only=True)
         me = network.sender(settings)
         picked, sent = network.today(s, now)
         return {"people": [_out(c, leads[c.lead_id], rest.get(c.lead_id, []), me, done) for c in rows],
@@ -55,7 +55,7 @@ def network_page():
                 "found_at": marks.get("network_found"), "left_today": max(0, network.MAX_PER_DAY - picked), "limit": network.MAX_PER_DAY,
                 "hunter": bool(secrets.get("hunter_api_key")), "firecrawl": bool(secrets.get("firecrawl_api_key")), "address": settings["network"].get("address", ""),
                 "gmail": outbox.me_address() if mail.configured() else "", "replies_at": marks.get("network_replies"), "replies_error": marks.get("network_error"),
-                "sends_left": max(0, network.MAX_PER_DAY - sent), **events.listed(s, now), "results": events.results(s, now, history)}
+                "sends_left": max(0, network.MAX_PER_DAY - sent), **events.listed(s, now, marks), "results": events.results(s, now, history)}
 
 
 class Task(BaseModel):
@@ -301,6 +301,7 @@ def follow_up_done(cid: int, body: FollowUp):
 
 
 class Send(Letter):
+    recipient: str | None = Field(None, max_length=320)
     what: str = Field(pattern="^(first|follow-up|test)$")
 
 
@@ -315,7 +316,9 @@ def send(cid: int, body: Send):
             with db.session_scope() as s:
                 outbox.send_test(s, cid, me, body.subject, body.email)
             return {"ok": True, "sure": True}
-        return (outbox.send_first if body.what == "first" else outbox.send_follow_up)(cid, me, body.subject, body.email)
+        if not body.recipient:
+            raise HTTPException(409, "Refresh and confirm the recipient before sending.")
+        return (outbox.send_first if body.what == "first" else outbox.send_follow_up)(cid, me, body.subject, body.email, recipient=body.recipient)
     except (outbox.Refused, mail.MailError) as e:
         raise HTTPException(400, str(e)) from e
 
