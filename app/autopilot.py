@@ -124,14 +124,18 @@ def _sheet_times() -> list[str]:
         return st["sheet_sync"]["times"] if st.get("public_sheet", True) else []
 
 
-def listed(now: datetime):
-    """The jobs that belong on the apply list."""
+def to_apply(now: datetime) -> list:
+    """The one rule for what is still to apply to: the extension's list and Job Radar's "To apply" tab both use it."""
     busy = select(Application.job_id).where(or_(Application.applied_at.is_not(None), Application.archived.is_(True),
                                                 Application.stage.not_in(["Saved", "Preparing", "Ready to apply"])))
     # No age limit here: a job stays until the person acts on it, and the extension's own filter picks the period.
-    return select(Job).where(Job.dismissed.is_(False), Job.status == "open", Job.eligibility.in_(["ok", "unclear"]), Job.apply_url.is_not(None),
-                             Job.id.not_in(busy), or_(Job.auto_state.is_(None), Job.auto_state.in_(["needs", "ready", "error"])),
-                             or_(Job.deadline.is_(None), Job.deadline >= now.date().isoformat()))
+    return [Job.dismissed.is_(False), Job.status == "open", Job.eligibility.in_(["ok", "unclear"]), Job.apply_url.is_not(None),
+            Job.id.not_in(busy), or_(Job.auto_state.is_(None), Job.auto_state.in_(["needs", "ready", "error"])),
+            or_(Job.deadline.is_(None), Job.deadline >= now.date().isoformat())]
+
+
+def listed(now: datetime):
+    return select(Job).where(*to_apply(now))
 
 
 @router.get(PREFIX + "queue")
@@ -144,7 +148,7 @@ def queue(limit: int = 60, abroad: bool = False, order: str = "best"):
             stmt = stmt.where(Job.international.is_(False))
         newest = [func.coalesce(Job.posted_at, Job.first_seen_at).desc()] if order == "newest" else []
         rows = s.execute(stmt.order_by(*newest, Job.international, (Job.eligibility == "ok").desc(), Job.relevance.desc().nulls_last(),
-                                       Job.first_seen_at.desc()).limit(max(1, min(limit, 1000)))).scalars().all()
+                                       Job.first_seen_at.desc()).limit(max(1, min(limit, 5000)))).scalars().all()
         by_job, texs = _with_resume(s, [j.id for j in rows], [j.auto_resume_id for j in rows if j.auto_resume_id])
         return {"jobs": [dict(_row(j), built=j.id in by_job or j.auto_resume_id in texs) for j in rows]}
 

@@ -19,6 +19,8 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -29,9 +31,9 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from . import ai_models, budget, db, memo, runtime, tenancy
+from . import ai_models, budget, db, memo, runtime, secrets, tenancy
 from .settings_store import get_settings, update_settings
 
 router = APIRouter()
@@ -59,6 +61,7 @@ SECONDS = 280        # one answer never takes longer
 _lock = threading.RLock()
 _pending: dict[str, dict] = {}  # sign-ins under way, by state
 _pause: dict = {"until": 0.0, "why": ""}
+_backup: ContextVar[bool] = ContextVar("jr_backup", default=False)  # making advance resumes with your OpenAI key, within its daily limit
 _note: dict = {"text": ""}      # why the last sign-in didn't work, shown once
 
 
@@ -128,7 +131,7 @@ def covers(model_id: str | None = None) -> bool:
 def keys_off(settings: dict | None = None) -> bool:
     """You chose your ChatGPT plan and didn't allow your paid AI keys. Then no AI key of yours can be read at all (secrets.own),
     on the Mac or on the site. People with their own accounts are not affected."""
-    if not tenancy.is_owner():
+    if not tenancy.is_owner() or _backup.get():
         return False
     if settings is None:
         off = memo.get("chatgpt", "keys_off")
@@ -164,6 +167,28 @@ def stands_in(settings: dict, now: datetime) -> bool:
         return True
     seen = datetime.fromisoformat(c["seen"]) if c["seen"] else None
     return c["fallback"] and (here() or seen is None or now - seen > AWAY)
+
+
+def backup_due(settings: dict, now: datetime) -> bool:
+    """May the site make advance resumes with your OpenAI key? Only if you switched that on, and your Mac has been away for a while."""
+    c = settings["chatgpt"]
+    seen = datetime.fromisoformat(c["seen"]) if c["seen"] else None
+    return bool(runtime.CLOUD and tenancy.is_owner() and _off(settings) and c["backup"] and (seen is None or now - seen > AWAY)
+                and secrets.stored("openai_api_key"))
+
+
+@contextmanager
+def backup():
+    """Inside, your OpenAI key can be used, and only that one. budget.check keeps the day's paid AI under `backup_daily`."""
+    token = _backup.set(True)
+    try:
+        yield
+    finally:
+        _backup.reset(token)
+
+
+def on_backup() -> bool:
+    return _backup.get()
 
 
 def model(settings: dict) -> str:
@@ -457,7 +482,7 @@ def show():
     a, on = f.get("account") or {}, connected()
     note, _note["text"] = _note["text"], ""
     return {**settings["chatgpt"], "here": here(), "live": here() and runtime.mac_writer(), "connected": on, "email": a.get("email", "") if on else "",
-            "known": bool(a), "paused": _pause["why"] if on and time.time() < _pause["until"] else "", "welcome": bool(on and f.get("welcome")),
+            "known": bool(a), "backup_key": bool(secrets.stored("openai_api_key")), "paused": _pause["why"] if on and time.time() < _pause["until"] else "", "welcome": bool(on and f.get("welcome")),
             "model": ai_models.BY_ID[model(settings)]["label"], "light": ai_models.BY_ID[LIGHT]["label"], "note": note, "usage": USAGE}
 
 
@@ -512,13 +537,15 @@ def leave():
 
 
 class FallbackIn(BaseModel):
-    fallback: bool
+    fallback: bool | None = None
+    backup: bool | None = None
+    backup_daily: float | None = Field(default=None, ge=0.1, le=5)
 
 
 @router.put("/api/chatgpt")
-def save(body: FallbackIn):
+def save_choices(body: FallbackIn):
     if not tenancy.is_owner():
         raise HTTPException(404)
     with db.session_scope() as s:
-        update_settings(s, {"chatgpt": {"fallback": body.fallback}})
+        update_settings(s, {"chatgpt": body.model_dump(exclude_none=True)})
     return show()

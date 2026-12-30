@@ -388,3 +388,84 @@ def test_the_sites_hourly_check_still_does_everything_else(monkeypatch):
     monkeypatch.setattr(runtime, "CLOUD", True)
     monkeypatch.setattr(cron, "_tick_one", lambda *a: {"search": "ok"})
     assert cron.tick() == {"search": "ok"}
+
+
+# ---------------- the site stands in while the Mac is away ----------------
+@pytest.fixture
+def away(ai, monkeypatch):
+    """The website, with your plan chosen, a saved OpenAI key, and a Mac last seen three hours ago."""
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr("app.secrets.get", ORIG_SECRETS_GET)
+    monkeypatch.setattr(runtime, "CLOUD", True)
+    for n in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(n, "k")
+    settings(on=True, seen=(now - timedelta(hours=3)).isoformat())
+    return now
+
+
+def test_the_site_makes_resumes_only_when_switched_on_and_the_mac_is_away(away, monkeypatch):
+    seen = []
+
+    def one(i, n):
+        seen.append((secrets.get("openai_api_key"), secrets.get("anthropic_api_key"), ai_models.usable({"tailor_model": SOL, "chatgpt": {"on": True}})))
+        return {"state": "built", "cost": 0.05, "name": "x"}
+    monkeypatch.setattr(advance, "waiting", lambda s, n: [type("J", (), {"id": 1})()])
+    monkeypatch.setattr(advance, "_one", one)
+
+    def go():
+        return advance.build(time.monotonic() + 1000, away)
+    assert go() is None  # off unless you switch it on
+    settings(backup=True)
+    assert go()["built"] == 1 and seen == [("k", None, SOL)]  # your OpenAI key and the same model, no other company's key
+    assert not secrets.get("openai_api_key") and chatgpt.refuses()  # and locked again for everything else
+    settings(seen=(away - timedelta(minutes=50)).isoformat())
+    assert go() is None  # the Mac is back
+    settings(seen=(away - timedelta(hours=3)).isoformat())
+    monkeypatch.delenv("OPENAI_API_KEY")
+    assert go() is None  # no key saved
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setattr(runtime, "CLOUD", False)
+    assert go() is None  # the Mac itself never pays
+    monkeypatch.setattr(runtime, "CLOUD", True)
+    with tenancy.acting_as(2):
+        assert not chatgpt.backup_due({"chatgpt": {"on": True, "backup": True, "seen": None, "fallback": False}}, away)
+
+
+def test_the_days_limit_holds_for_the_stand_in(away, monkeypatch):
+    made = []
+    settings(backup=True, backup_daily=0.2)
+    monkeypatch.setattr(advance, "WORKERS", 1)
+    monkeypatch.setattr(advance, "waiting", lambda s, n: [type("J", (), {"id": i})() for i in range(20)])
+    monkeypatch.setattr(advance, "_one", lambda i, n: made.append(i) or {"state": "built", "cost": 0.05, "name": "x"})
+    advance.build(time.monotonic() + 1000, away)
+    assert len(made) == 3  # 15 cents spent, and a fourth could pass 20
+    with db.session_scope() as s:
+        budget.record(s, "ai", 0.18, "tailor:x", "openai")
+    with db.session_scope() as s:
+        st = get_settings(s)
+        budget.check(s, st, "ai", 0.05)  # the usual budget has room
+        with chatgpt.backup(), pytest.raises(budget.BudgetExceeded, match="Mac is away"):
+            budget.check(s, st, "ai", 0.05)
+
+
+def test_the_stand_in_takes_the_last_day_only(away):
+    from tests.test_autopilot import _job
+    text, h = "Build data pipelines. " * 60, lambda n: away - timedelta(hours=n)
+    fresh = _job("Fresh Intern", "https://x.example/1", description=text, relevance=90, posted_at=h(3))
+    undated = _job("Undated Intern", "https://x.example/2", description=text, relevance=80, posted_at=None, first_seen_at=h(5))
+    _job("Old Undated Intern", "https://x.example/3", description=text, posted_at=None, first_seen_at=h(30))
+    _job("Old Intern", "https://x.example/4", description=text, posted_at=h(80), first_seen_at=h(5))
+    with chatgpt.backup(), db.session_scope() as s:
+        assert [j.id for j in advance.waiting(s, away)] == [fresh, undated]
+
+
+def test_a_mac_that_wakes_for_a_moment_is_not_awake(monkeypatch):
+    from app import scheduler
+    clock = [1000.0]
+    jumps = iter([900, 0])  # it slept in between the first time
+    monkeypatch.setattr(scheduler.time, "time", lambda: clock[0])
+    monkeypatch.setattr(scheduler.time, "sleep", lambda n: clock.__setitem__(0, clock[0] + n + next(jumps)))
+    ran = []
+    monkeypatch.setattr(chatgpt, "hourly", lambda: ran.append(clock[0]))
+    scheduler._write()
+    assert ran == [1940.0]

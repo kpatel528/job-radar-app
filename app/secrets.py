@@ -100,7 +100,7 @@ def own(name: str) -> str | None:
     """This account's key, ready to be used. The owner's AI keys can't be while only the ChatGPT plan may be used."""
     if name in AI_KEYS:
         from . import chatgpt
-        if chatgpt.keys_off():
+        if chatgpt.keys_off() or (chatgpt.on_backup() and name != "openai_api_key"):
             return None
     return stored(name)
 

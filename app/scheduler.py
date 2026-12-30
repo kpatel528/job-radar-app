@@ -91,8 +91,18 @@ def missed_slots(now: datetime | None = None) -> list[str]:
     return missed
 
 
+def _awake(seconds: float = 20) -> bool:
+    """Really in use? A sleeping Mac wakes for a few seconds many times a night, too short to make anything. The program's own
+    clock stands still while the Mac sleeps and the real one doesn't, so a gap between them means it went back to sleep."""
+    began = time.time()
+    time.sleep(seconds)
+    return time.time() - began < seconds + 10
+
+
 def _write():
     from . import chatgpt
+    while not _awake():
+        pass
     chatgpt.hourly()
 
 

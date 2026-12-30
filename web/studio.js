@@ -549,7 +549,7 @@ async function pageBank() {
       <p class="small">Start from your best finished .tex resume (it also becomes the LaTeX template). Then add older resumes (PDF or .tex) as candidates to review.</p>
       <div class="filters"><label class="field"><span>Finished .tex resume</span><input type="file" id="bsFile" accept=".tex"></label><button class="primary" id="bsGo" style="align-self:flex-end">Set up bank</button></div>
       <div class="filters"><label class="field"><span>Older resumes (choose several)</span><input type="file" id="imFiles" accept=".pdf,.tex" multiple></label><button id="imGo" style="align-self:flex-end">Import as candidates</button><span id="imOut" class="small" style="align-self:flex-end"></span></div>
-      ${state.status?.mode === "cloud" ? "" : `<details class="small"><summary>Or use a path on this Mac (e.g. a whole folder)</summary><div class="filters" style="margin-top:8px"><input id="imPath" aria-label="Folder on this Mac" style="width:420px" placeholder="/Users/you/Documents/old-resumes"><button id="imPathGo">Import folder</button></div></details>`}</div>
+      ${state.status?.mode !== "local" ? "" : `<details class="small"><summary>Or use a path on this Mac (e.g. a whole folder)</summary><div class="filters" style="margin-top:8px"><input id="imPath" aria-label="Folder on this Mac" style="width:420px" placeholder="/Users/you/Documents/old-resumes"><button id="imPathGo">Import folder</button></div></details>`}</div>
     <div class="card"><h2>2 · Review candidates (${cands.groups.length} groups)</h2>
       <p class="small muted">Near-duplicates are grouped: approving one rejects its siblings. <span class="t2">Trust 2</span> = finished .tex, <span class="t3">trust 3</span> = older resumes (unverified). Only approved text is ever used.</p>
       ${[...new Set(cands.groups.flatMap((g) => g.items.filter((i) => i.trust <= 2).map((i) => i.source)))].map((src) => `<button data-do="approveSource" data-a="${esc(src)}">Approve all conflict-free bullets from ${esc(src)}</button>`).join(" ")}
@@ -669,9 +669,9 @@ async function pageDocuments() {
 // ---------------- Settings extras ----------------
 settingsTabs.advanced = async (el) => {
   const [{ settings: s }, inv] = await Promise.all([api("/api/settings"), api("/api/inventory")]);
-  const cloud = state.status?.mode === "cloud";
+  const cloud = state.status?.mode !== "local";
   el.innerHTML = `
-  <div class="card"><h2>Resume toolchain</h2>${cloud ? '<p class="small muted">On the hosted version these are the names of files uploaded in Resume Studio.</p>' : ""}<div class="kv small">
+  <div class="card"><h2>Resume toolchain</h2>${cloud ? '<p class="small muted">These are the names of files uploaded in Resume Studio.</p>' : ""}<div class="kv small">
     <span>Template .tex</span><input aria-label="Template .tex" data-sp="latex.template_tex" value="${esc(s.latex.template_tex)}" style="width:100%">
     <span>Base resume .tex</span><input aria-label="Base resume .tex" data-sp="latex.base_resume_tex" value="${esc(s.latex.base_resume_tex)}" style="width:100%">
     <span>check_resume.py</span><input aria-label="Resume checker" data-sp="latex.check_script" value="${esc(s.latex.check_script)}" placeholder="path to your checker (optional)" style="width:100%"></div></div>

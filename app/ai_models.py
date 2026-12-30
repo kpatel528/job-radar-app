@@ -82,7 +82,7 @@ def usable(settings: dict) -> str:
     """The model chosen in Resume Studio, or the best one there is a key for when the chosen one has none."""
     from . import chatgpt
     want = settings.get("tailor_model") or DEFAULT
-    if chatgpt.keys_off(settings):  # only your ChatGPT plan: never another company's paid model instead
+    if chatgpt.keys_off(settings) or chatgpt.on_backup():  # only your ChatGPT plan: never another company's paid model instead
         return chatgpt.model(settings)
     if want in BY_ID and (on_plan(want) or secrets.get(KEY[split(want)[0]])):
         return want

@@ -313,7 +313,9 @@ def me():
         with db.session_scope() as s:
             row = s.get(Setting, (uid, VIEW))
             view = row.value if row else None
-        return {"id": uid, "email": None, "owner": True, "cloud": runtime.CLOUD, "sign_in": runtime.login_required(), "view": view}
+            site = "" if runtime.CLOUD else get_settings(s).get("public_url") or ""
+        # live: this is your website, or your Mac working on the website's data. Both show the same pages.
+        return {"id": uid, "email": None, "owner": True, "cloud": runtime.CLOUD, "live": runtime.CLOUD or runtime.mac_writer(), "site": site, "sign_in": runtime.login_required(), "view": view}
     with db.session_scope() as s:
         row = s.get(Setting, (uid, VIEW))
         u = s.get(User, uid)

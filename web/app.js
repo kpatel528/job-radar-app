@@ -510,13 +510,13 @@ async function pageToday() {
       <div><div class="section-title"><h2>Due soon</h2><a href="#pipeline" class="small" data-do="calendar">Calendar</a></div>${remindersBlock(rem)}
         <h2>Pipeline</h2><div class="card">${Object.entries(pc).filter(([k]) => k !== "Closed").map(([k, n]) => `<div class="bars" style="grid-template-columns:110px 1fr 28px;margin:5px 0"><span class="small">${esc(k)}</span>
           <div class="bar"><div style="width:${(n / maxStage) * 100}%"></div></div><span class="small right">${n}</span></div>`).join("")}</div>
-        <p class="tiny muted">Searches run at ${st.schedule.main_runs.join(" and ")} Toronto time${st.mode === "cloud" ? " (hosted)" : " while this Mac is awake"}. Top picks never include ineligible or suspicious postings.</p></div>
+        <p class="tiny muted">Searches run at ${st.schedule.main_runs.join(" and ")} Toronto time${st.mode === "local" ? " while this Mac is awake" : ", also while your computer is off"}. Top picks never include ineligible or suspicious postings.</p></div>
     </div>`;
   bindJobRows($("#main"), pageToday);
 }
 
 // ---------------- Jobs ----------------
-const TABS = [["top", "Top picks"], ["A", "Quant"], ["B", "SWE / Data"], ["C", "IT"], ["linkedin", "LinkedIn"], ["sheet", "Shared sheets"], ["INTL", "International"], ["all", "Everything"], ["dismissed", "Dismissed"]];
+const TABS = [["top", "Top picks"], ["apply", "To apply"], ["A", "Quant"], ["B", "SWE / Data"], ["C", "IT"], ["linkedin", "LinkedIn"], ["sheet", "Shared sheets"], ["INTL", "International"], ["all", "Everything"], ["dismissed", "Dismissed"]];
 // An empty list says why it is empty and offers the way out.
 function noJobs(res) {
   const all = `<button data-set="tab:all">Show everything (${res.counts?.all ?? 0})</button>`;
@@ -1416,10 +1416,12 @@ async function pageRuns() {
 
 // ---------------- Settings ----------------
 const settingsTabs = {};
+// The website's address, also when this page is the Mac's copy of it
+const siteUrl = () => (state.me?.site || location.origin).replace(/\/$/, "");
 async function pageSettings() {
   state.me ||= await api("/api/me");
   const tabs = state.me.owner
-    ? [["setup", "Get started"], ["keys", "API keys"], ["chatgpt", "ChatGPT plan"], ["discord", "Discord bot"], ["extension", "Extension"], ...(state.me.cloud ? [["accounts", "Accounts"], ["bill", "Shared keys & bills"]] : []), ["scoring", "Scoring & budget"], ["advanced", "Resume, AI & data"], ...(state.me.sign_in ? [["security", "Sign-in"]] : [])]
+    ? [["setup", "Get started"], ["keys", "API keys"], ["chatgpt", "ChatGPT plan"], ["discord", "Discord bot"], ["extension", "Extension"], ...(state.me.live ? [["accounts", "Accounts"], ["bill", "Shared keys & bills"]] : []), ["scoring", "Scoring & budget"], ["advanced", "Resume, AI & data"], ...(state.me.sign_in ? [["security", "Sign-in"]] : [])]
     : [["setup", "Get started"], ["keys", "Gmail & API keys"], ["extension", "Extension"], ["scoring", "Scoring & budget"], ["bill", "Usage & bill"], ["security", "Sign-in"]];
   const asked = location.hash.split("/")[1];  // #settings/chatgpt opens that tab
   if (asked) { state.settingsTab = asked; history.replaceState(null, "", "#settings"); }
@@ -1478,7 +1480,11 @@ settingsTabs.chatgpt = async (el) => {
     <div class="card"><h2>When the plan can't be used</h2>
       <p class="small">Your Mac may be off, or you may have reached your limit. The AI then waits, and nothing is charged: ${c.on && !c.fallback ? "your paid AI keys are switched off" : "this switches your paid AI keys off"}.</p>
       <label class="check"><input type="checkbox" id="cgKey" ${c.fallback ? "checked" : ""}> Use my API keys instead of waiting (this costs money)</label>
-      ${c.here ? "" : `<p class="tiny muted">With this on, AI work on this website always uses the keys.</p>`}</div>
+      <p class="tiny muted">With this on, AI work on the website always uses the keys.</p>
+      <h3>Resumes while your Mac is closed</h3>
+      <label class="check"><input type="checkbox" id="cgBack" ${c.backup ? "checked" : ""} ${c.backup_key ? "" : "disabled"}> Let the website make the resumes for the last 24 hours' jobs with my OpenAI key (this costs money)</label>
+      <label class="field" style="max-width:220px"><span>Most in one day, in US dollars</span><input id="cgDaily" type="number" min="0.1" max="5" step="0.1" value="${N(c.backup_daily)}"></label>
+      <p class="tiny muted">${c.backup_key ? "It starts when your Mac has been away for 2 hours and stops when the Mac is back. A resume costs about 5 cents. Your other paid keys stay off." : "Save an OpenAI key under API keys first."}</p></div>
     <div class="card"><h2>What uses what</h2><ul class="small">
       <li><b>Your plan, once an hour while your Mac is on:</b> matching new jobs, resumes in advance and the day's Network drafts.</li>
       <li><b>Your plan, when you ask on your Mac:</b> everything else the AI writes. This website's AI buttons don't work while your paid keys are off.</li>
@@ -1493,6 +1499,9 @@ settingsTabs.chatgpt = async (el) => {
     const r = await api("/api/chatgpt/sign-out", { method: "POST" });
     toast(r.confirmed ? "Signed out" : "Signed out here. OpenAI didn't confirm it, so also disconnect Job Radar in ChatGPT's settings.", r.confirmed ? "ok" : "err"); settingsTabs.chatgpt(el); };
   $("#cgKey").onchange = async (e) => { try { await api("/api/chatgpt", { method: "PUT", body: JSON.stringify({ fallback: e.target.checked }) }); toast("Saved", "ok"); } catch (x) { e.target.checked = !e.target.checked; toast(x.message, "err"); } };
+  const keep = async (body) => { try { await api("/api/chatgpt", { method: "PUT", body: JSON.stringify(body) }); toast("Saved", "ok"); } catch (x) { toast(x.message, "err"); settingsTabs.chatgpt(el); } };
+  $("#cgBack").onchange = (e) => keep({ backup: e.target.checked });
+  $("#cgDaily").onchange = (e) => keep({ backup_daily: +e.target.value || 1 });
   if (c.welcome) {
     const m = modal(`<h2>You're using your ChatGPT plan</h2><p class="small">Job Radar's AI now uses what's included in your plan. You can see it and set a limit for Job Radar in ChatGPT's settings.</p>
       <div class="actionbar" style="justify-content:flex-end"><a class="btn" href="${esc(c.usage)}" target="_blank" rel="noopener">Manage usage</a><button class="primary" id="cgOk">Got it</button></div>`, () => api("/api/chatgpt/got-it", { method: "POST" }).catch(() => {}));
@@ -1519,7 +1528,7 @@ settingsTabs.setup = async (el) => {
   const isSet = Object.fromEntries(keys.keys.map((k) => [k.name, k.set])), lent = Object.fromEntries(keys.keys.map((k) => [k.name, k.shared]));
   const f = prefs.filters;
   const chips = (label, xs) => (xs && xs.length ? `<div class="small" style="margin-top:4px"><span class="muted">${label}:</span> ${xs.map((x) => `<span class="chip">${esc(x)}</span>`).join(" ")}</div>` : "");
-  el.innerHTML = `<div class="banner info">${icon("key")}<span class="grow">Choose the jobs you want. ${state.me.owner ? "Manage your ChatGPT plan on this Mac." : "Connect your own AI provider below."} <a href="/guide#setup" target="_blank">Show me with pictures</a>. New searches look for internships, co-ops, new-grad roles and research assistant jobs posted in the last 24 hours${state.me.owner ? " (your two shared job sheets are copied in full, whatever the date)" : ""}.</span></div>
+  el.innerHTML = `<div class="banner info">${icon("key")}<span class="grow">Choose the jobs you want. ${state.me.owner ? "Your ChatGPT plan has its own tab here." : "Connect your own AI provider below."} <a href="/guide#setup" target="_blank">Show me with pictures</a>. New searches look for internships, co-ops, new-grad roles and research assistant jobs posted in the last 24 hours${state.me.owner ? " (your two shared job sheets are copied in full, whatever the date)" : ""}.</span></div>
     <div class="card"><div class="step ${f ? "done" : ""}" style="align-items:flex-start;border:0"><span class="ic">${f ? "✓" : 1}</span><div class="grow">
       <h2 style="margin:0">What jobs do you want?</h2>
       <p class="small muted" style="margin:2px 0 8px">Write it the way you'd tell a friend. The search follows it. Example: “Software or data internships and new-grad roles in Canada, Toronto or remote. No sales or hardware.”</p>
@@ -1559,7 +1568,7 @@ settingsTabs.setup = async (el) => {
 // ---------------- Accounts (owner only) ----------------
 settingsTabs.accounts = async (el) => {
   const a = await api("/api/admin/signup");
-  const link = `${location.origin}/login`;
+  const link = `${siteUrl()}/login`;
   el.innerHTML = `<div class="card"><h2>Who can sign up</h2>
       <div style="display:flex;gap:6px" role="group" aria-label="Sign-up mode">${[["off", "Closed"], ["invite", "Invite code"], ["open", "Anyone"]].map(([v, l]) => `<button class="${a.mode === v ? "primary" : ""}" data-mode="${v}" aria-pressed="${a.mode === v}">${l}</button>`).join("")}</div>
       ${a.mode === "invite" ? `<p class="small" style="margin-top:10px">Send people this link and code: <code>${esc(link)}</code> · code <code>${esc(a.code)}</code>
@@ -1573,7 +1582,7 @@ settingsTabs.accounts = async (el) => {
   if ($("#invNew")) $("#invNew").onclick = async () => { await api("/api/admin/signup", { method: "POST", body: JSON.stringify({ mode: a.mode, new_code: true }) }); settingsTabs.accounts(el); };
   $$("[data-reset]", el).forEach((b) => (b.onclick = async () => {
     if (!(await sure(`Make a link that sets a new password for ${b.dataset.email}?`, "Send it only to that person: whoever opens it gets into the account.", "Make the link", "primary"))) return;
-    const r = await api(`/api/admin/users/${b.dataset.reset}/reset-link`, { method: "POST" }), url = location.origin + r.path;
+    const r = await api(`/api/admin/users/${b.dataset.reset}/reset-link`, { method: "POST" }), url = siteUrl() + r.path;
     const m = modal(`<h2>Reset link</h2><p class="small">Send this to <b>${esc(b.dataset.email)}</b>, at that address. It works once, for ${r.hours} hours. Job Radar doesn't send it for you.</p>
       <input readonly value="${esc(url)}" aria-label="Reset link" style="width:100%"><div class="actionbar"><button class="primary" id="rlCopy">Copy link</button></div>`);
     $("#rlCopy").onclick = () => navigator.clipboard.writeText(url).then(() => toast("Copied", "ok"));
@@ -1697,6 +1706,7 @@ settingsTabs.security = async (el) => {
 // ---------------- Browser extension ----------------
 settingsTabs.extension = async (el, key = "") => {
   const [st, ad, cg] = await Promise.all([api("/api/extension"), api("/api/advance"), state.me.owner ? api("/api/chatgpt") : {}]), t = ad.today;
+  const covered = cg.on && cg.backup && cg.backup_key;  // the website makes them while the Mac is away
   const made = `${t.built} ${t.built === 1 ? "resume" : "resumes"} made today${t.cost ? ` for $${t.cost.toFixed(2)}` : ""}`;
   el.innerHTML = `<div class="card"><h2>Connect the job form extension</h2>
       <p class="small">The extension reads your apply list, has Resume Studio build a resume for each job, fills the form and stops before Submit. It uses its own key, which can't open your settings, API keys or other documents.</p>
@@ -1710,15 +1720,15 @@ settingsTabs.extension = async (el, key = "") => {
       <label class="check"><input type="checkbox" id="exTr" ${st.transcript ? "checked" : ""}> Let the extension attach my transcript</label>
       <p class="tiny muted">${st.has_transcript ? "Used only where a form or posting asks for it, and never sent to the AI. While this is on, the extension's key can fetch your transcript." : "Add your transcript as a PDF on the Documents page first."}</p></div>
     <div class="card"><h2>Resumes made in advance</h2>
-      <p class="small">Every hour, ${cg.on ? "while your Mac is awake, " : state.me.cloud ? "even with your computer off, " : ""}Job Radar makes the resume for ${cg.on && !cg.fallback ? "jobs found in the last 3 days" : "jobs posted in the last 24 hours"}, best match first. It needs the whole job description. Where it can't read that, the resume is made when you open the job with the extension.</p>
+      <p class="small">Every hour, ${cg.on ? (covered ? "" : "while your Mac is awake, ") : state.me.live ? "even with your computer off, " : ""}Job Radar makes the resume for ${cg.on && !cg.fallback ? "jobs found in the last 3 days" : "jobs posted in the last 24 hours"}, best match first. It needs the whole job description. Where it can't read that, the resume is made when you open the job with the extension.</p>
       <label class="check"><input type="checkbox" id="adOn" ${ad.on ? "checked" : ""}> Make resumes in advance</label>
       <label class="field" style="max-width:220px"><span>Most in one day</span><input id="adMost" type="number" min="1" max="60" value="${N(ad.most)}"></label>
       <div class="actionbar"><button class="primary" id="adSave">Save</button></div>
       <p class="small">${esc(made)}. ${ad.on ? `${N(ad.waiting)} waiting. ${N(t.no_text)} had no full description to read.` : "Switched off."}</p>
-      <p class="tiny muted">${cg.on ? `Made on your Mac with your ChatGPT plan, while it is on${cg.fallback ? ", else with your API key. With the key, today's" : ". See ChatGPT plan in Settings."}` : "Today's"}${cg.on && !cg.fallback ? "</p>" : ` limit is about $${ad.share.toFixed(2)}: an even share of what's left of this month's AI budget. Change the budget under Scoring & budget.</p>`}</div>
-    ${state.me.cloud ? `<div class="card"><h2>Works while your computer is off</h2><ul class="small">
+      <p class="tiny muted">${cg.on ? `Made on your Mac with your ChatGPT plan, while it is on${cg.fallback ? ", else with your API key. With the key, today's" : covered ? `. When it has been away for 2 hours, the website makes those for the last 24 hours with your OpenAI key, up to $${N(cg.backup_daily).toFixed(2)} a day.` : ". See ChatGPT plan in Settings."}` : "Today's"}${cg.on && !cg.fallback ? "</p>" : ` limit is about $${ad.share.toFixed(2)}: an even share of what's left of this month's AI budget. Change the budget under Scoring & budget.</p>`}</div>
+    ${state.me.live ? `<div class="card"><h2>Works while your computer is off</h2><ul class="small">
       <li>Job search at ${esc(ad.searches.join(" and "))}</li>${ad.sheets.length ? `<li>Job sheets at ${esc(ad.sheets.join(" and "))}</li>` : ""}
-      <li>Job emails, if Gmail is connected, and the Network page every morning</li><li>Reminders, and replies to your networking emails, every hour</li>${cg.on ? "" : "<li>Resumes in advance, every hour</li>"}</ul>
+      <li>Job emails, if Gmail is connected, and the Network page every morning</li><li>Reminders, and replies to your networking emails, every hour</li>${cg.on && !covered ? "" : "<li>Resumes in advance, every hour</li>"}</ul>
       <p class="tiny muted">Times are Toronto time and can be up to an hour late.${ad.last_tick ? ` Last check: ${esc(fmtDate(ad.last_tick))}.` : ""}</p></div>` : ""}`;
   $("#adSave").onclick = async () => {
     try { await api("/api/advance", { method: "PUT", body: JSON.stringify({ on: $("#adOn").checked, most: +$("#adMost").value || 1 }) }); } catch (x) { return toast(x.message, "err"); }
@@ -1734,7 +1744,7 @@ settingsTabs.discord = async (el) => {
   const chans = ["top-picks", "urgent", "reminders", "weekly-digest", "system"];
   const ids = dc.channel_ids || {};
   const step = (done, title, body) => `<div class="step ${done ? "done" : ""}" style="align-items:flex-start"><span class="ic">${done ? "✓" : ""}</span><div class="grow"><b>${title}</b><div class="small" style="margin-top:4px">${body}</div></div></div>`;
-  const ep = `${location.origin}/api/discord/interactions`;
+  const ep = `${siteUrl()}/api/discord/interactions`;
   el.innerHTML = `<div class="card"><h2>Discord bot with buttons</h2>
     <p class="small muted">Alerts arrive in Discord with <b>Save</b>, <b>Already applied</b> and <b>Dismiss</b> buttons, and each top-picks message gets a pick-list. Reminders get <b>Done</b>, <b>Snooze</b> and <b>Close it…</b>, which asks again before closing. Only you can press them. Without the bot, webhooks still post plain messages.</p>
     <div class="steps">
@@ -1745,10 +1755,10 @@ settingsTabs.discord = async (el) => {
         <div class="form-grid" id="dcChans" style="margin-top:8px">${chans.map((c) => `<label class="field"><span>#${c}</span><input data-ch="${c}" value="${esc(ids[c] || "")}" placeholder="channel ID"></label>`).join("")}</div>
         <div class="actionbar"><button class="primary sm" id="dcChanSave">Save channels</button></div>`)}
       ${step(dc.owner_set, "4 · Claim the buttons", `<button id="dcTest" class="sm" ${dc.bot_token && ids.system ? "" : "disabled"}>Send test message to #system</button> <span class="muted">${dc.owner_set ? "Owner set ✓. The test message has a button to try." : "Then click <b>I'm the owner</b> in Discord within 10 minutes. After that only your Discord account can use the buttons."}</span>`)}
-      ${dc.cloud ? step(dc.public_key, "5 · Hosted version: receive clicks", `Developer Portal → General Information → <b>Interactions Endpoint URL</b>: <code>${esc(ep)}</code> <button class="sm" id="dcCopy">Copy</button><br>Then paste the <b>Public Key</b> from the same page into <a href="#settings" data-do="go" data-a="#settings" data-b="keys">API keys</a>, and click Save changes in the portal (Discord tests the URL).`)
+      ${state.me.live ? step(dc.public_key, "5 · Receive clicks", `Developer Portal → General Information → <b>Interactions Endpoint URL</b>: <code>${esc(ep)}</code> <button class="sm" id="dcCopy">Copy</button><br>Then paste the <b>Public Key</b> from the same page into <a href="#settings" data-do="go" data-a="#settings" data-b="keys">API keys</a>, and click Save changes in the portal (Discord tests the URL).`)
       : step(dc.gateway?.status === "connected", "5 · Clicks on this Mac", `Listener: <b>${esc(dc.gateway?.status || "off")}</b>${dc.gateway?.error ? ` — ${esc(dc.gateway.error)}` : ""}. It starts with Job Radar once a bot token is saved, so restart Job Radar after saving the token. No public URL is needed. If you also host on Vercel and set its Interactions Endpoint URL, clicks go there instead.`)}
     </div></div>
-    <div class="card"><h2>Links in alerts</h2><label class="field"><span>Your Job Radar web address (for “Open in Job Radar” buttons)</span><input id="dcPub" value="${esc(s.public_url || (dc.cloud ? location.origin : ""))}" placeholder="https://your-app.vercel.app"></label>
+    <div class="card"><h2>Links in alerts</h2><label class="field"><span>Your Job Radar web address (for “Open in Job Radar” buttons)</span><input id="dcPub" value="${esc(s.public_url || (state.me.live ? siteUrl() : ""))}" placeholder="https://your-app.vercel.app"></label>
       <div class="actionbar"><button id="dcPubSave">Save</button></div></div>`;
   const saveS = async (p, msg = "Saved") => { await api("/api/settings", { method: "PATCH", body: JSON.stringify(p) }); toast(msg, "ok"); settingsTabs.discord(el); };
   $("#dcAppSave").onclick = () => saveS({ discord: { application_id: $("#dcApp").value.trim() } });
@@ -1893,7 +1903,7 @@ async function refreshCounts() {
     set("#cnt-pipe", ["Saved", "Preparing", "Ready to apply", "Applied", "Assessment", "Interviewing", "Offer"].reduce((n, k) => n + (st.pipeline_counts[k] || 0), 0));
     set("#cnt-emails", st.emails_todo, true);
     set("#cnt-settings", st.secrets.anthropic_api_key && st.secrets.theirstack_api_key ? 0 : "!", true);
-    const mode = { local: ["ok", "Local · this Mac"], shared: ["ok", "Mac + cloud database"], cloud: ["ok", "Hosted"] }[st.mode] || ["", st.mode];
+    const mode = { local: ["ok", "Local · this Mac"], shared: ["ok", "Mac and website in sync"], cloud: ["ok", "Mac and website in sync"] }[st.mode] || ["", st.mode];
     $("#modePill").innerHTML = `<span class="dot ${mode[0]}"></span>${mode[1]}`;
     $("#logoutBtn").hidden = !st.login;
     if (!$("#runState").textContent && st.last_run) $("#runState").textContent = `Last search ${ago(st.last_run.started_at)}`;

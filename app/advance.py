@@ -8,6 +8,7 @@ jobs wait for you. Money: today's share of what is left of the month's AI budget
 from __future__ import annotations
 
 import calendar
+import contextlib
 import json
 import re
 import time
@@ -167,14 +168,18 @@ def _due(now):
 def waiting(s, now: datetime) -> list[Job]:
     """Jobs on the apply list with no resume and not tried just now, best match first. With only your ChatGPT plan: found in the
     last three days, whatever the posting date says, because the Mac that makes them sleeps at times and a posting that gives
-    only a date can be almost a day old when it is found. Where each resume costs money: posted in the last 24 hours."""
+    only a date can be almost a day old when it is found. Where each resume costs money: posted in the last 24 hours, and while
+    the site stands in for the Mac also what was found in that time with only a date, or none."""
     from .autopilot import listed
 
     plan = chatgpt.keys_off(get_settings(s))
-    period = Job.first_seen_at >= now - ON_PLAN if plan else Job.posted_at >= now - timedelta(hours=48)
+    two_days, found = now - timedelta(hours=48), chatgpt.on_backup()
+    period = Job.first_seen_at >= now - ON_PLAN if plan else Job.posted_at >= two_days
+    if found:
+        period = or_(period, Job.posted_at.is_(None) & (Job.first_seen_at >= now - timedelta(hours=24)))
     rows = s.execute(listed(now).where(Job.international.is_(False), Job.auto_resume_id.is_(None), period, _due(now))
                      .order_by((Job.eligibility == "ok").desc(), Job.relevance.desc().nulls_last(), Job.id)).scalars()
-    return [j for j in rows if plan or fresh_enough(j.posted_at, now, 24)]
+    return [j for j in rows if plan or fresh_enough(j.posted_at, now, 24) or (found and fresh_enough(j.first_seen_at, now, 24))]
 
 
 def share(s, settings: dict, now: datetime, used: float) -> float:
@@ -236,12 +241,19 @@ def build(stop_at: float, now: datetime | None = None) -> dict | None:
     """Make what fits before `stop_at` (time.monotonic). What is left waits for the next hour."""
     now = now or datetime.now(timezone.utc)
     with db.session_scope() as s:
+        away = chatgpt.backup_due(get_settings(s), now)
+    with chatgpt.backup() if away else contextlib.nullcontext():
+        return _build(stop_at, now)
+
+
+def _build(stop_at: float, now: datetime) -> dict | None:
+    with db.session_scope() as s:
         settings = get_settings(s)
         conf = settings["advance"]
         if not conf["on"] or stop_at - time.monotonic() < NEEDS_SECONDS:
             return None
         model = ai_models.usable(settings)
-        if model.startswith("openai:") and not ai_models.on_plan(model) and not chatgpt.stands_in(settings, now):
+        if model.startswith("openai:") and not ai_models.on_plan(model) and not (chatgpt.on_backup() or chatgpt.stands_in(settings, now)):
             return None  # your Mac makes them, with your ChatGPT plan
         ids = [j.id for j in waiting(s, now)]
         day = _today(cron._marks(s)[1], now)
@@ -252,6 +264,8 @@ def build(stop_at: float, now: datetime | None = None) -> dict | None:
         with db.session_scope() as s:
             room = share(s, settings, now, day["cost"])
         each = day["cost"] / day["built"] if day["built"] and day["cost"] else GUESS
+        if chatgpt.on_backup():  # some of today's may have been free, made on the Mac
+            room, each = min(room, settings["chatgpt"]["backup_daily"]), max(each, GUESS)
         n = min(WORKERS, conf["most"] - day["built"], WORKERS if ai_models.on_plan(model) else int((room - day["cost"]) / each))
         if n < 1:
             break

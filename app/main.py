@@ -271,7 +271,7 @@ def runs():
 
 
 # ---------------- jobs ----------------
-JOB_TABS = ("top", "A", "B", "C", "linkedin", "sheet", "INTL", "all", "dismissed")
+JOB_TABS = ("top", "apply", "A", "B", "C", "linkedin", "sheet", "INTL", "all", "dismissed")
 
 
 @app.get("/api/jobs")
@@ -290,6 +290,8 @@ def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new
             w = [Job.dismissed.is_(t == "dismissed")]
             if t == "top":
                 w.append(Job.top_pick_run_id == latest if latest else false())
+            elif t == "apply":
+                w += [*autopilot.to_apply(datetime.now(timezone.utc)), Job.international.is_(False)]
             elif t == "INTL":
                 w.append(Job.international.is_(True))
             elif t in ("A", "B", "C"):
@@ -298,15 +300,14 @@ def jobs(tab: str = "top", kind: str = "", elig: str = "", q: str = "", only_new
                 w.append(Job.sources.any(or_(JobSource.source_key == "theirstack:linkedin", JobSource.source_url.ilike("%linkedin.com/%"))))
             elif t == "sheet":
                 w.append(Job.sources.any(JobSource.source_key.like("sheet:%")))
-            if only_new and t not in ("top", "all", "dismissed"):
+            if only_new and t not in ("top", "apply", "all", "dismissed"):
                 w.append(Job.is_new.is_(True))
             if hide and t != "dismissed":
                 w.append(Job.id.not_in(done))
             if kind:
                 w.append(Job.employment_type == kind)
             if window:  # "posted in the last N hours or days" (jobs without a posted date are left out)
-                now = datetime.now(timezone.utc)
-                w.append(Job.posted_at.between(now - window, now))
+                w.append(Job.posted_at >= datetime.now(timezone.utc) - window)
             if elig:
                 w.append(Job.eligibility == elig)
             elif not ineligible and t not in ("top", "dismissed"):

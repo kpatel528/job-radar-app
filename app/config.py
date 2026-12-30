@@ -31,8 +31,9 @@ DEFAULT_SETTINGS: dict = {
     "tailor_model": "openai:gpt-6.2-sol",  # Resume Studio's default model (pick another in the Tailor tab)
     "tailor_fast": False,  # OpenAI Fast mode for resumes you wait for: sooner, at twice the price. Never used for those made in advance
     # Resumes and cover letters on your own ChatGPT plan (app/chatgpt.py). fallback: may use the paid key when the plan can't be
-    # used. seen: when the Mac last said it was on.
-    "chatgpt": {"on": False, "fallback": False, "seen": None},
+    # used. seen: when the Mac last said it was on. backup: the site makes advance resumes with the OpenAI key while the Mac is
+    # away, for at most backup_daily dollars of paid AI a day.
+    "chatgpt": {"on": False, "fallback": False, "seen": None, "backup": False, "backup_daily": 1.0},
     "budget": {"total_monthly": 40.0, "data_monthly": 19.0, "ai_monthly": 21.0, "daily": 3.0, "confirm_single_request_over": 0.75},
     # The owner's terms for people who use the owner's keys (app/shared.py). credit_price: USD for one TheirStack credit
     # ($19 for 1,500, theirstack.com/pricing, December 2026). left: what deleted accounts still owed.

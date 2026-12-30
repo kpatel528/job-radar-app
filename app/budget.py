@@ -49,6 +49,9 @@ def check(s, settings: dict, category: str, est: float, confirmed: bool = False,
     shared.check(s, provider, est)  # on the owner's key: also the monthly limit the owner set for this person
     b = settings["budget"]
     sp = spent(s)
+    from . import chatgpt
+    if chatgpt.on_backup() and sp["today"] + est > settings["chatgpt"]["backup_daily"]:
+        raise BudgetExceeded("Today's limit for resumes made while your Mac is away is reached")
     if est > b["confirm_single_request_over"] and not confirmed:
         raise NeedsConfirmation(f"Estimated ${est:.2f} exceeds the single-request limit ${b['confirm_single_request_over']:.2f}")
     cat_cap = b["ai_monthly"] if category == "ai" else b["data_monthly"]
