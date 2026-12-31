@@ -188,6 +188,38 @@ def test_the_letter_is_written_there_too_when_the_posting_asks(site, writer):
     assert len(writer.letters) == 1
 
 
+def _resume_for(jid):
+    with db.session_scope() as s:
+        tex = Document(kind="resume_tex", name="r.tex", meta={"job_id": jid, "jd": JD})
+        s.add(tex)
+        s.flush()
+        pdf = Document(kind="resume", name="r.pdf", meta={"tex_doc_id": tex.id, "checks": {"pages": 1}})
+        s.add(pdf)
+        s.flush()
+        return pdf.id
+
+
+def test_a_letter_for_a_resume_you_already_have_is_handed_over_too(site, monkeypatch):
+    """The OMERS form: the resume was ready, the website refused the letter, and nobody ever wrote it."""
+    jid = _job(description=JD)
+    pdf, plain = _resume_for(jid), _resume_for(None)
+
+    def refused(*a, **k):
+        raise budget.NeedsConfirmation("Only on your Mac")
+    monkeypatch.setattr(papers.tailor, "build_cover_letter", refused)
+    monkeypatch.setattr(papers, "wanted", lambda s, p: {"file": "r.pdf", "asks": {"letter": False}, "letter": None})
+    r = site.post(f"/api/ext/papers/{pdf}/cover-letter")
+    assert r.status_code == 402 and r.json()["detail"]["waiting"] is True and r.json()["detail"]["job"] == jid
+    assert state(site, jid) == "waiting" and note(jid) == advance.LETTER
+    assert site.post(f"/api/ext/papers/{plain}/cover-letter").json()["detail"] == "Only on your Mac"  # no job to hand over
+    site.mac()
+    assert advance.build_asked() is None and note(jid) == advance.LETTER  # the plan ran out there: it keeps waiting, for the letter
+    written = []
+    monkeypatch.setattr(papers, "make_letter", written.append)
+    assert advance.build_asked()["built"] == 1 and written == [pdf]  # even if the posting didn't ask, because you did
+    assert state(site, jid) == "ready"
+
+
 def test_the_tap_works_on_the_mac_only(site, monkeypatch):
     rang = threading.Event()
     monkeypatch.setattr(advance, "build_asked", rang.set)

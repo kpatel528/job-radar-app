@@ -39,7 +39,7 @@ NEEDS_SECONDS = 110     # a resume takes 30-50 seconds, up to twice that when it
 ON_PLAN = timedelta(days=3)
 GUESS = 0.07            # dollars, until today's first one tells us the real price
 NO_TEXT, BUILDING, FAILED = "no full description", "building", "didn't work"
-ASKED, MAKING = "you asked for it", "making what you asked for"  # yours to decide: not part of the daily number, and always first
+ASKED, LETTER, MAKING = "you asked for it", "you asked for its letter", "making what you asked for"  # yours to decide: not part of the daily number, and always first
 _desk = threading.Semaphore(WORKERS)
 _CUT = re.compile(r"(\.\.\.|…|\b(show|read|see|view) more)\W*$", re.I)
 
@@ -201,15 +201,15 @@ def _today(marks: dict, now: datetime) -> dict:
 
 
 def _open(now):
-    return or_(Job.ahead_note == ASKED, (Job.ahead_note == MAKING) & (Job.ahead_at < now - timedelta(hours=1)))  # or it was cut off
+    return or_(Job.ahead_note.in_([ASKED, LETTER]), (Job.ahead_note == MAKING) & (Job.ahead_at < now - timedelta(hours=1)))  # or it was cut off
 
 
-def ask(job_id: int) -> None:
-    """You asked for this resume where it can't be written, on the website: your Mac makes it next."""
+def ask(job_id: int, what: str = ASKED) -> None:
+    """You asked for this resume (or for LETTER, its cover letter) where it can't be written, on the website: your Mac makes it next."""
     now = datetime.now(timezone.utc)
     with db.session_scope() as s:  # one being made right now is left alone
         s.execute(update(Job).where(Job.id == job_id, or_(Job.ahead_note.is_(None), Job.ahead_note.not_in([BUILDING, MAKING]), Job.ahead_at < now - timedelta(hours=1)))
-                  .values(ahead_note=ASKED, ahead_at=now, ahead_failures=0).execution_options(synchronize_session=False))
+                  .values(ahead_note=what, ahead_at=now, ahead_failures=0).execution_options(synchronize_session=False))
 
 
 def build_asked() -> dict | None:
@@ -218,12 +218,12 @@ def build_asked() -> dict | None:
     while chatgpt.covers():
         now = datetime.now(timezone.utc)
         with db.session_scope() as s:
-            i = s.scalar(select(Job.id).where(_open(now), Job.dismissed.is_(False), or_(Job.auto_state.is_(None), Job.auto_state.not_in(["applied", "skipped"])))
-                         .order_by(Job.ahead_at, Job.id).limit(1))
+            i, what = s.execute(select(Job.id, Job.ahead_note).where(_open(now), Job.dismissed.is_(False), or_(Job.auto_state.is_(None), Job.auto_state.not_in(["applied", "skipped"])))
+                         .order_by(Job.ahead_at, Job.id).limit(1)).first() or (None, None)
         if i is None:
             break
         with _desk:
-            state = _one(i, now, asked=True)["state"]
+            state = _one(i, now, asked=LETTER if what == LETTER else ASKED)["state"]
         if state == "stop":
             break
         if state in done:
@@ -231,14 +231,14 @@ def build_asked() -> dict | None:
     return done if any(done.values()) else None
 
 
-def _claim(job_id: int, now: datetime, asked: bool = False) -> bool:
+def _claim(job_id: int, now: datetime, asked: str = "") -> bool:
     """Two ticks can overlap: only one of them gets a job."""
     with db.session_scope() as s:
         return s.execute(update(Job).where(Job.id == job_id, _open(now) if asked else _due(now) & Job.auto_resume_id.is_(None)).values(ahead_at=now, ahead_note=MAKING if asked else BUILDING)
                          .execution_options(synchronize_session=False)).rowcount == 1
 
 
-def _one(job_id: int, now: datetime, asked: bool = False) -> dict:
+def _one(job_id: int, now: datetime, asked: str = "") -> dict:
     """{state: built|no_text|failed|stop, cost, name}"""
     from .autopilot import ResumeIn, resume
 
@@ -252,9 +252,12 @@ def _one(job_id: int, now: datetime, asked: bool = False) -> dict:
         else:
             r = resume(ResumeIn(job_id=job_id, ahead=True))
             out = {"state": "built", "cost": r.get("cost") or 0.0}
-            if asked and r["papers"]["asks"].get("letter") and not r["papers"]["letter"]:  # the website can't write that either
-                with contextlib.suppress(Exception):
+            if asked and (asked == LETTER or r["papers"]["asks"].get("letter")) and not r["papers"]["letter"]:  # the website can't write that either
+                try:
                     papers.make_letter(r["pdf_doc_id"])
+                except Exception as e:  # noqa: BLE001 - the resume is there all the same
+                    if getattr(e, "status_code", 0) == 402:
+                        raise
     except HTTPException as e:
         transient = e.status_code in (408, 425, 429) or e.status_code >= 500 or isinstance(e.__cause__, ai_models.ModelError)
         if e.status_code == 402:  # no money left: not this job's fault
@@ -267,7 +270,7 @@ def _one(job_id: int, now: datetime, asked: bool = False) -> dict:
             j.ahead_failures = (j.ahead_failures or 0) + 1 if transient else 4
         elif out["state"] == "built":
             j.ahead_failures = 0
-        j.ahead_note = {"built": None, "no_text": NO_TEXT, "failed": FAILED, "stop": ASKED if asked else None}[out["state"]]
+        j.ahead_note = {"built": None, "no_text": NO_TEXT, "failed": FAILED, "stop": asked or None}[out["state"]]
         if out["state"] == "stop" and not asked:
             j.ahead_at = None
         out["name"] = f"{j.title}, {j.company.name}"

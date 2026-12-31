@@ -14,7 +14,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from . import bank, budget, db, documents, quick_tailor, tailor, tenancy, writer
+from . import bank, budget, chatgpt, db, documents, quick_tailor, tailor, tenancy, writer
 from .models import Document, Job, Setting
 from .settings_store import get_settings
 
@@ -171,7 +171,13 @@ def make_letter(doc_id: int):
         try:
             d = tailor.build_cover_letter(s, get_settings(s), job.id if job else None, source=meta, tex_doc_id=tex.id)
         except (budget.BudgetExceeded, budget.NeedsConfirmation) as e:
-            raise HTTPException(402, str(e)) from e
+            if not job or chatgpt.here() or not chatgpt.refuses():
+                raise HTTPException(402, str(e)) from e
+            from . import advance
+            jid = job.id
+            s.rollback()
+            advance.ask(jid, advance.LETTER)  # only your Mac can write it: hand it over
+            raise HTTPException(402, {"waiting": True, "job": jid, "message": "Your Mac writes this cover letter, as soon as Job Radar is running there. Then try again."}) from e
         except writer.WriterUnavailable as e:
             raise HTTPException(400, str(e)) from e
         m = d.meta or {}

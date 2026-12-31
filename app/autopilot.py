@@ -273,7 +273,7 @@ def asked(job_id: int):
     """How a resume that was handed to your Mac is doing: waiting, building, ready or failed."""
     with db.session_scope() as s:
         j = _job(s, job_id)
-        state = {advance.ASKED: "waiting", advance.MAKING: "building", advance.BUILDING: "building"}.get(j.ahead_note or "")
+        state = {advance.ASKED: "waiting", advance.LETTER: "waiting", advance.MAKING: "building", advance.BUILDING: "building"}.get(j.ahead_note or "")
         return {"state": state or ("ready" if _built(s, j.id)[1] else "failed")}
 
 
