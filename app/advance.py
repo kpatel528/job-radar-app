@@ -11,6 +11,7 @@ import calendar
 import contextlib
 import json
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
@@ -22,7 +23,7 @@ from pydantic import BaseModel, Field
 from rapidfuzz import fuzz
 from sqlalchemy import func, or_, select, update
 
-from . import ai_models, budget, chatgpt, cron, db, direct, network, notify, tenancy
+from . import ai_models, budget, chatgpt, cron, db, direct, network, notify, papers, runtime, tenancy
 from .config import TZ
 from .models import Job, utcnow
 from .normalize import norm_title
@@ -38,6 +39,8 @@ NEEDS_SECONDS = 110     # a resume takes 30-50 seconds, up to twice that when it
 ON_PLAN = timedelta(days=3)
 GUESS = 0.07            # dollars, until today's first one tells us the real price
 NO_TEXT, BUILDING, FAILED = "no full description", "building", "didn't work"
+ASKED, MAKING = "you asked for it", "making what you asked for"  # yours to decide: not part of the daily number, and always first
+_desk = threading.Semaphore(WORKERS)
 _CUT = re.compile(r"(\.\.\.|…|\b(show|read|see|view) more)\W*$", re.I)
 
 
@@ -197,27 +200,61 @@ def _today(marks: dict, now: datetime) -> dict:
     return d if d.get("day") == day else {"day": day, "built": 0, "cost": 0.0, "no_text": 0, "failed": 0}
 
 
-def _claim(job_id: int, now: datetime) -> bool:
+def _open(now):
+    return or_(Job.ahead_note == ASKED, (Job.ahead_note == MAKING) & (Job.ahead_at < now - timedelta(hours=1)))  # or it was cut off
+
+
+def ask(job_id: int) -> None:
+    """You asked for this resume where it can't be written, on the website: your Mac makes it next."""
+    now = datetime.now(timezone.utc)
+    with db.session_scope() as s:  # one being made right now is left alone
+        s.execute(update(Job).where(Job.id == job_id, or_(Job.ahead_note.is_(None), Job.ahead_note.not_in([BUILDING, MAKING]), Job.ahead_at < now - timedelta(hours=1)))
+                  .values(ahead_note=ASKED, ahead_at=now, ahead_failures=0).execution_options(synchronize_session=False))
+
+
+def build_asked() -> dict | None:
+    """The resumes you asked for, first asked first. Several of these can run at once: each job is claimed by one."""
+    done = {"built": 0, "failed": 0}
+    while chatgpt.covers():
+        now = datetime.now(timezone.utc)
+        with db.session_scope() as s:
+            i = s.scalar(select(Job.id).where(_open(now), Job.dismissed.is_(False), or_(Job.auto_state.is_(None), Job.auto_state.not_in(["applied", "skipped"])))
+                         .order_by(Job.ahead_at, Job.id).limit(1))
+        if i is None:
+            break
+        with _desk:
+            state = _one(i, now, asked=True)["state"]
+        if state == "stop":
+            break
+        if state in done:
+            done[state] += 1
+    return done if any(done.values()) else None
+
+
+def _claim(job_id: int, now: datetime, asked: bool = False) -> bool:
     """Two ticks can overlap: only one of them gets a job."""
     with db.session_scope() as s:
-        return s.execute(update(Job).where(Job.id == job_id, _due(now), Job.auto_resume_id.is_(None)).values(ahead_at=now, ahead_note=BUILDING)
+        return s.execute(update(Job).where(Job.id == job_id, _open(now) if asked else _due(now) & Job.auto_resume_id.is_(None)).values(ahead_at=now, ahead_note=MAKING if asked else BUILDING)
                          .execution_options(synchronize_session=False)).rowcount == 1
 
 
-def _one(job_id: int, now: datetime) -> dict:
+def _one(job_id: int, now: datetime, asked: bool = False) -> dict:
     """{state: built|no_text|failed|stop, cost, name}"""
     from .autopilot import ResumeIn, resume
 
-    if not _claim(job_id, now):
+    if not _claim(job_id, now, asked):
         return {"state": "taken"}
     transient = True
     out: dict = {"state": "failed"}
     try:
-        if not describe(job_id):
+        if not asked and not describe(job_id):
             out = {"state": "no_text"}
         else:
             r = resume(ResumeIn(job_id=job_id, ahead=True))
             out = {"state": "built", "cost": r.get("cost") or 0.0}
+            if asked and r["papers"]["asks"].get("letter") and not r["papers"]["letter"]:  # the website can't write that either
+                with contextlib.suppress(Exception):
+                    papers.make_letter(r["pdf_doc_id"])
     except HTTPException as e:
         transient = e.status_code in (408, 425, 429) or e.status_code >= 500 or isinstance(e.__cause__, ai_models.ModelError)
         if e.status_code == 402:  # no money left: not this job's fault
@@ -230,8 +267,8 @@ def _one(job_id: int, now: datetime) -> dict:
             j.ahead_failures = (j.ahead_failures or 0) + 1 if transient else 4
         elif out["state"] == "built":
             j.ahead_failures = 0
-        j.ahead_note = {"built": None, "no_text": NO_TEXT, "failed": FAILED, "stop": None}[out["state"]]
-        if out["state"] == "stop":
+        j.ahead_note = {"built": None, "no_text": NO_TEXT, "failed": FAILED, "stop": ASKED if asked else None}[out["state"]]
+        if out["state"] == "stop" and not asked:
             j.ahead_at = None
         out["name"] = f"{j.title}, {j.company.name}"
     return out
@@ -308,6 +345,15 @@ def show():
         return {**settings["advance"], "today": day, "share": round(share(s, settings, now, day["cost"]), 2), "waiting": len(waiting(s, now)), "ready": ready,
                 "last_tick": marks.get("last_tick"), "searches": settings["schedule"]["main_runs"],
                 "sheets": settings["sheet_sync"]["times"] if settings.get("public_sheet", True) else []}
+
+
+@router.post("/api/advance/now")
+def start_now():
+    """The extension's tap on the shoulder: something was asked for on the website. It says nothing else, so no key is needed."""
+    if not (chatgpt.here() and runtime.mac_writer()):
+        raise HTTPException(404)
+    threading.Thread(target=build_asked, daemon=True, name="asked").start()
+    return {"ok": True}
 
 
 @router.put("/api/advance")

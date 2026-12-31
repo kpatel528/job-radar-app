@@ -18,7 +18,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from . import budget, cron, db, direct, documents, notify, papers, tenancy
+from . import advance, budget, chatgpt, cron, db, direct, documents, notify, papers, tenancy
 from .models import Application, ApplicationEvent, Document, Job, Setting
 from .settings_store import get_settings
 
@@ -252,6 +252,9 @@ def resume(body: ResumeIn):
         out = tailor_new(TailorIn(jd=jd, company=company, title=title, url=url, job_id=body.job_id, task_id=body.task_id, fast=False if body.ahead else None))
     except HTTPException as e:
         if isinstance(e.__cause__, (budget.BudgetExceeded, budget.NeedsConfirmation)):  # tells the extension to stop the whole run
+            if not body.ahead and not body.fresh and len(jd) >= 300 and chatgpt.refuses():  # only your Mac can write it: hand it over
+                advance.ask(body.job_id)
+                raise HTTPException(402, {"waiting": True, "message": "Your description is saved. Your Mac writes this resume, as soon as Job Radar is running there."}) from e
             raise HTTPException(402, str(e.__cause__)) from e
         raise
     if not out.get("pdf_doc_id") or (out.get("checks") or {}).get("pages") != 1:
@@ -263,6 +266,15 @@ def resume(body: ResumeIn):
         name = asked["file"]
     return {"tex_doc_id": out["tex_doc_id"], "pdf_doc_id": out["pdf_doc_id"], "name": name, "reused": False, "papers": asked,
             "cost": (out.get("run") or {}).get("cost"), "missing": out.get("missing", [])[:8]}
+
+
+@router.get(PREFIX + "asked/{job_id}")
+def asked(job_id: int):
+    """How a resume that was handed to your Mac is doing: waiting, building, ready or failed."""
+    with db.session_scope() as s:
+        j = _job(s, job_id)
+        state = {advance.ASKED: "waiting", advance.MAKING: "building", advance.BUILDING: "building"}.get(j.ahead_note or "")
+        return {"state": state or ("ready" if _built(s, j.id)[1] else "failed")}
 
 
 _REF = re.compile(r"(?:^|[_/=])((?:JR|REQ|R)[-_]?\d{5,})(?!\d)", re.I)

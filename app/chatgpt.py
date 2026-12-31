@@ -453,7 +453,7 @@ def hourly(now: datetime | None = None) -> dict | None:
         if not settings["chatgpt"]["on"]:
             return None
         update_settings(s, {"chatgpt": {"seen": now.isoformat()}})
-    out, steps = {}, [("matched", lambda: pipeline.match_waiting(now)), ("resumes", lambda: advance.build(time.monotonic() + 45 * 60, now))]
+    out, steps = {}, [("asked", advance.build_asked), ("matched", lambda: pipeline.match_waiting(now)), ("resumes", lambda: advance.build(time.monotonic() + 45 * 60, now))]
     if keys_off(settings):
         steps.append(("drafts", network.finish_drafts))
         steps.append(("network", lambda: network.morning(now)))  # the site left it to this Mac
