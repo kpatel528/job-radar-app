@@ -1,6 +1,6 @@
 # Mac app = server deps + Keychain, local web server, menu-bar icon, Discord gateway (button clicks without a public URL), tests
 -r requirements.txt
-discord.py>=2.4
+discord.py>=2.7.1
 keyring
 pytest
 rumps==0.4.0
